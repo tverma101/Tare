@@ -11,10 +11,9 @@ transcript artifacts to a folder on the Mac.
 - TV episodes organize as `Show Name/Season 01/Show Name - S01E03 - Episode Title.mkv` and write a `Table of Contents.md` in the show folder.
 - Local transcription with `ffmpeg` audio extraction, MLX Whisper, the custom Canary-Qwen MLX port, MLX-Audio STT models (Cohere Transcribe, realtime Voxtral, and Qwen3-ASR), the dedicated Voxtral Mini MLX backend, Parakeet v3, and MOSS-Diarize 0.9B.
 - Optional cloud transcription through Google Gemini 3.5 Transcribe, with automatic language detection, Keychain-backed multi-key failover, provider-aware option validation, and automatic safe chunking for long recordings.
-- Every supported input is automatically embedded with its transcription when possible: audio files receive custom lyrics, MKV files are updated with a subtitle track, and MP4/MOV/M4V files produce an IINA-friendly `.captioned.mkv`.
-- Completed exports get a compact subject-based name and their own folder. Tare writes a `.tare-link.json` manifest inside that folder plus a hidden, compact source-side pointer. The pointer records the source fingerprint, every generated artifact, the semantic name, and the naming strategy/model, so re-importing the source can rediscover exactly which transcripts belong to it without overwriting earlier exports.
-- Smart names are optional and on-demand: when the local FreeLLMAPI desktop app is already open, Tare sends a short transcript excerpt to its OpenAI-compatible endpoint and asks a quality-first, benchmark-informed free model for a title and folder name. Tare never starts a background server; if the app is closed, no key is configured, or a request times out, it uses deterministic filename cleanup and still completes the export.
-- The only optional sidecar export in the app is a plain `.txt` text transcript.
+- Exports are saved as plain or timestamped text directly in the output folder. Tare remembers the latest transcript privately so re-importing the media can find it.
+- Captions and lyrics can be embedded in supported media by enabling **Embed Captions or Lyrics in Media**. MP4, MOV, and M4V files produce an IINA-friendly `.captioned.mkv` when this option is enabled.
+- The optional smart naming feature uses a short excerpt to suggest a transcript filename when the local FreeLLMAPI desktop app is available. Otherwise Tare derives the name from the source filename.
 - Model presets include Parakeet v3 for the fastest/lowest-memory path, Qwen3-ASR 1.7B 6-bit for a compact accuracy-focused path, Voxtral Mini 3B 8-bit with a dense encoder for the higher-quality 16-GB path, plus Canary-Qwen 2.5B, Voxtral Small 24B, Cohere Transcribe 2B, Qwen3-ASR 1.7B (BF16 and 8-bit), Voxtral Mini 4B realtime, Whisper Large v3, MOSS-Diarize 0.9B, and the existing smaller/English-only Whisper choices. The default local model remains the faster multilingual base preset.
 - The Models tab discovers supported models already present in the local Hugging Face cache and keeps the normal model picker limited to those models. A collapsed download catalog is available when a new model is needed; the active model is protected from removal.
 - Model readiness includes backend, cache, and device-capacity checks. Canary-Qwen is full precision and needs about 13.3 GiB in one Metal buffer; on a 16 GB M4 it is shown as cached but not runnable, with Parakeet v3 and Qwen3-ASR 1.7B 6-bit offered as safe local choices.
@@ -52,28 +51,22 @@ selected backend; incomplete or incompatible snapshots stay out of the normal
 picker and are labeled for repair.
 
 The default output root is `~/Documents/Tare Transcripts`. Tare creates that
-folder when the app launches, creates a named subfolder for each batch, shows
-the current destination in the Export panel, and provides a direct Show in
-Finder action.
+folder when the app launches and shows the destination in the Export panel
+with a **Show in Finder** action. Enable **Create Batch Folder** to group a
+run in a single folder.
 
-### Smart transcript names and compact pointers
+### Transcript filenames
 
-With **Use smart transcript names** enabled, each source is stored under a
-readable subject folder. A typical result looks like:
+With **Use smart transcript names** enabled, the transcript filename describes
+its subject. A typical export is:
 
 ```text
 Tare Transcripts/
-  Transcription Batch 2026-09-21 14-30-00 (2 Files)/
-    Cell Biology - Lecture 04/
-      Cell-Biology-Lecture-04.plain-transcript.txt
-      Cell-Biology-Lecture-04.tare-link.json
+  Cell-Biology-Lecture-04.plain-transcript.txt
 ```
 
-The visible manifest is pretty-printed for inspection. The hidden pointer next
-to the original media is compact JSON and contains the source path, size,
-modification time, transcript SHA-256, all output paths, the semantic display
-name/folder, and the provider/model/strategy used for naming. Existing Tare
-pre-smart-naming manifests remain readable.
+Tare remembers the latest transcript path in its preferences. Older
+`.tare-link.json` files are still readable when re-importing media.
 
 FreeLLMAPI is an optional local desktop app. Paste its unified API key into
 Settings; Tare stores it in the macOS Keychain under
@@ -188,8 +181,8 @@ This installs three macOS Services/Quick Actions in `~/Library/Services`:
 - `Clean Names then Transcribe`
 
 The installer stages the available `clean-name-cli.py` from the local Name Clean app.
-The transcription actions save outputs next to the selected source media by default.
-They embed subtitles directly into MKV files and embed custom lyrics into supported
+The transcription actions save flat text outputs next to the selected source media by default.
+With **Embed Captions or Lyrics in Media** enabled, they embed subtitles directly into MKV files and embed custom lyrics into supported
 audio files such as `.m4a` and `.mp3`. Audio originals are kept in `Original Audio Backups`.
 For MP4, M4V, and MOV inputs they write an IINA-friendly
 `.captioned.mkv` beside the source instead of creating a `mov_text` track that

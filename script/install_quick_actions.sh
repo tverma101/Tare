@@ -201,7 +201,7 @@ FORMAT_LIST="${{TARE_FORMATS:-$SAVED_FORMATS}}"
 CHUNK_SECONDS="${{TARE_CHUNK_SECONDS:-}}"
 CHUNK_WORKERS="${{TARE_CHUNK_WORKERS:-}}"
 BATCH_ARGS=()
-if [[ -z "$ATTACH_TO_SOURCE" || "$ATTACH_TO_SOURCE" == "1" || "$ATTACH_TO_SOURCE" == "true" || "$ATTACH_TO_SOURCE" == "TRUE" || "$ATTACH_TO_SOURCE" == "YES" ]]; then
+if [[ "$ATTACH_TO_SOURCE" == "1" || "$ATTACH_TO_SOURCE" == "true" || "$ATTACH_TO_SOURCE" == "TRUE" || "$ATTACH_TO_SOURCE" == "YES" ]]; then
   BATCH_ARGS+=(--attach-to-source)
 fi
 if [[ -n "$OUTPUT_ROOT" ]]; then
@@ -210,8 +210,8 @@ if [[ -n "$OUTPUT_ROOT" ]]; then
 else
   BATCH_ARGS+=(--output-source-folder)
 fi
-if [[ "$CREATE_BATCH_FOLDER" == "0" || "$CREATE_BATCH_FOLDER" == "false" || "$CREATE_BATCH_FOLDER" == "FALSE" || "$CREATE_BATCH_FOLDER" == "NO" ]]; then
-  BATCH_ARGS+=(--flat-output)
+if [[ "$CREATE_BATCH_FOLDER" == "1" || "$CREATE_BATCH_FOLDER" == "true" || "$CREATE_BATCH_FOLDER" == "TRUE" || "$CREATE_BATCH_FOLDER" == "YES" ]]; then
+  BATCH_ARGS+=(--batch-folder)
 fi
 if [[ -n "$MODEL_IDENTIFIER" ]]; then
   BATCH_ARGS+=(--model "$MODEL_IDENTIFIER")
@@ -291,7 +291,7 @@ FORMAT_LIST="${{TARE_FORMATS:-$SAVED_FORMATS}}"
 CHUNK_SECONDS="${{TARE_CHUNK_SECONDS:-}}"
 CHUNK_WORKERS="${{TARE_CHUNK_WORKERS:-}}"
 BATCH_ARGS=()
-if [[ -z "$ATTACH_TO_SOURCE" || "$ATTACH_TO_SOURCE" == "1" || "$ATTACH_TO_SOURCE" == "true" || "$ATTACH_TO_SOURCE" == "TRUE" || "$ATTACH_TO_SOURCE" == "YES" ]]; then
+if [[ "$ATTACH_TO_SOURCE" == "1" || "$ATTACH_TO_SOURCE" == "true" || "$ATTACH_TO_SOURCE" == "TRUE" || "$ATTACH_TO_SOURCE" == "YES" ]]; then
   BATCH_ARGS+=(--attach-to-source)
 fi
 if [[ -n "$OUTPUT_ROOT" ]]; then
@@ -300,8 +300,8 @@ if [[ -n "$OUTPUT_ROOT" ]]; then
 else
   BATCH_ARGS+=(--output-source-folder)
 fi
-if [[ "$CREATE_BATCH_FOLDER" == "0" || "$CREATE_BATCH_FOLDER" == "false" || "$CREATE_BATCH_FOLDER" == "FALSE" || "$CREATE_BATCH_FOLDER" == "NO" ]]; then
-  BATCH_ARGS+=(--flat-output)
+if [[ "$CREATE_BATCH_FOLDER" == "1" || "$CREATE_BATCH_FOLDER" == "true" || "$CREATE_BATCH_FOLDER" == "TRUE" || "$CREATE_BATCH_FOLDER" == "YES" ]]; then
+  BATCH_ARGS+=(--batch-folder)
 fi
 if [[ -n "$MODEL_IDENTIFIER" ]]; then
   BATCH_ARGS+=(--model "$MODEL_IDENTIFIER")

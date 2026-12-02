@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum TranscriptExporterError: Error, LocalizedError {
@@ -55,34 +56,32 @@ public final class TranscriptExporter {
 
         var writtenURLs: [URL] = []
         do {
-        let resolvedBaseName = baseName.map(OutputFolderPlanner.sanitizedBaseName)
-            ?? OutputFolderPlanner.transcriptBaseName(for: sourceURL)
+            let resolvedBaseName = baseName.map(OutputFolderPlanner.sanitizedBaseName)
+                ?? OutputFolderPlanner.transcriptBaseName(for: sourceURL)
 
-        for format in ExportFormat.allCases where formats.contains(format) {
-            if format == .captionedVideo {
-                if let captionedVideoURL = try await exportCaptionedVideo(
-                    transcript,
-                    sourceURL: sourceURL,
-                    outputDirectory: outputDirectory,
-                    baseName: resolvedBaseName
-                ) {
-                    writtenURLs.append(captionedVideoURL)
+            for format in ExportFormat.allCases where formats.contains(format) {
+                if format == .captionedVideo {
+                    if let captionedVideoURL = try await exportCaptionedVideo(
+                        transcript,
+                        sourceURL: sourceURL,
+                        outputDirectory: outputDirectory,
+                        baseName: resolvedBaseName
+                    ) {
+                        writtenURLs.append(captionedVideoURL)
+                    }
+                    continue
                 }
-                continue
+
+                let preferredURL = outputDirectory
+                    .appendingPathComponent("\(resolvedBaseName).\(filenameSuffix(for: format))")
+                    .appendingPathExtension(format.fileExtension)
+                let data = try data(for: transcript, format: format)
+                let destinationURL = try reserveDestination(for: preferredURL)
+                writtenURLs.append(destinationURL)
+                try data.write(to: destinationURL, options: [.atomic])
             }
-
-            let preferredURL = outputDirectory
-                .appendingPathComponent("\(resolvedBaseName).\(filenameSuffix(for: format))")
-                .appendingPathExtension(format.fileExtension)
-            let destinationURL = uniqueURL(for: preferredURL)
-            let data = try data(for: transcript, format: format)
-            writtenURLs.append(destinationURL)
-            try data.write(to: destinationURL, options: [.atomic])
-        }
-
         } catch {
-            // A failed export must not leave a misleading partial transcript
-            // set in the batch folder. Only remove files created by this call.
+            // Remove only the destinations this export created or reserved.
             for url in writtenURLs {
                 try? fileManager.removeItem(at: url)
             }
@@ -90,6 +89,30 @@ public final class TranscriptExporter {
         }
 
         return writtenURLs
+    }
+
+    private func reserveDestination(for preferredURL: URL) throws -> URL {
+        for index in 1...1000 {
+            let candidate = index == 1
+                ? preferredURL
+                : suffixedURL(for: preferredURL, suffix: index < 1000 ? String(index) : UUID().uuidString)
+            // The app and Finder can export to the same folder concurrently.
+            let descriptor = Darwin.open(candidate.path, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o666))
+            if descriptor >= 0 {
+                Darwin.close(descriptor)
+                return candidate
+            }
+
+            let error = errno
+            guard error == EEXIST && index < 1000 else {
+                throw NSError(
+                    domain: NSPOSIXErrorDomain,
+                    code: Int(error),
+                    userInfo: [NSFilePathErrorKey: candidate.path]
+                )
+            }
+        }
+        throw CocoaError(.fileWriteFileExists)
     }
 
     private func exportCaptionedVideo(
@@ -537,23 +560,21 @@ public final class TranscriptExporter {
             return preferredURL
         }
 
-        let baseURL = preferredURL.deletingPathExtension()
-        let pathExtension = preferredURL.pathExtension
-
         for index in 2...999 {
-            let candidate = baseURL
-                .deletingLastPathComponent()
-                .appendingPathComponent("\(baseURL.lastPathComponent)-\(index)")
-                .appendingPathExtension(pathExtension)
-
+            let candidate = suffixedURL(for: preferredURL, suffix: String(index))
             if !fileManager.fileExists(atPath: candidate.path) {
                 return candidate
             }
         }
 
+        return suffixedURL(for: preferredURL, suffix: UUID().uuidString)
+    }
+
+    private func suffixedURL(for preferredURL: URL, suffix: String) -> URL {
+        let baseURL = preferredURL.deletingPathExtension()
         return baseURL
             .deletingLastPathComponent()
-            .appendingPathComponent("\(baseURL.lastPathComponent)-\(UUID().uuidString)")
-            .appendingPathExtension(pathExtension)
+            .appendingPathComponent("\(baseURL.lastPathComponent)-\(suffix)")
+            .appendingPathExtension(preferredURL.pathExtension)
     }
 }

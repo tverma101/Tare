@@ -12,21 +12,20 @@ public enum TranscriptLinkerError: Error, LocalizedError {
     }
 }
 
-/// Writes and discovers the small amount of metadata needed to keep a source
-/// media file associated with the transcript artifacts Tare produced for it.
-///
-/// The visible manifest lives beside the transcript output. A hidden pointer
-/// beside the source media makes the relationship discoverable when the media
-/// is imported again, while the audio exporter also embeds a compact copy in
-/// standard `comment`/`description` tags for tools that do not preserve dotfiles.
+/// Remembers the latest transcript for each source and reads legacy links.
 public final class TranscriptLinker {
     private let fileManager: FileManager
+    private let linkDefaults: UserDefaults
     private let encoder: JSONEncoder
     private let compactEncoder: JSONEncoder
     private let decoder: JSONDecoder
 
-    public init(fileManager: FileManager = .default) {
+    public init(
+        fileManager: FileManager = .default,
+        linkDefaults: UserDefaults = UserDefaults(suiteName: "com.tejas.Tare") ?? .standard
+    ) {
         self.fileManager = fileManager
+        self.linkDefaults = linkDefaults
 
         encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -38,6 +37,22 @@ public final class TranscriptLinker {
 
         decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
+    }
+
+    public func rememberTranscript(_ transcriptURL: URL, for sourceURL: URL) {
+        linkDefaults.set(transcriptURL.standardizedFileURL.path, forKey: linkKey(for: sourceURL))
+    }
+
+    public func existingTranscriptURL(for sourceURL: URL) -> URL? {
+        if let path = linkDefaults.string(forKey: linkKey(for: sourceURL)),
+           fileManager.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return existingLink(for: sourceURL)?.primaryTranscriptURL
+    }
+
+    private func linkKey(for sourceURL: URL) -> String {
+        "transcriptLink.\(Self.sha256(for: sourceURL.standardizedFileURL.path))"
     }
 
     public func manifestURL(

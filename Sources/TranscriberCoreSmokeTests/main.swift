@@ -27,6 +27,7 @@ enum TranscriberCoreSmokeTests {
             try await testExportsWordTimingsCSV()
             try await testAudioLyricsEmbedderReplacesSourceWithBackup()
             try testTranscriptLinkerWritesAndReadsManifest()
+            try testTranscriptLinkStaysInAppPreferences()
             try testTranscriptNamingFallbackAndParsing()
             try testOutputFolderPlannerCreatesSemanticFolder()
             try testAudioLyricsEmbedderOnlyTargetsContainersThatPersistLyrics()
@@ -45,6 +46,7 @@ enum TranscriberCoreSmokeTests {
         try await testExportsWordTimingsCSV()
         try await testAudioLyricsEmbedderReplacesSourceWithBackup()
         try testTranscriptLinkerWritesAndReadsManifest()
+        try testTranscriptLinkStaysInAppPreferences()
         try testTranscriptNamingFallbackAndParsing()
         try testOutputFolderPlannerCreatesSemanticFolder()
         try testAudioLyricsEmbedderOnlyTargetsContainersThatPersistLyrics()
@@ -298,6 +300,38 @@ enum TranscriberCoreSmokeTests {
         try expect(manifestData != sidecarData, "Visible manifest and compact source pointer should use different formatting.")
     }
 
+    private static func testTranscriptLinkStaysInAppPreferences() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suiteName = "Tare-link-smoke-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            throw SmokeTestFailure.failed("Could not create test preferences.")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let source = directory.appendingPathComponent("Source.m4a")
+        let transcript = directory.appendingPathComponent("Subject.plain-transcript.txt")
+        try Data("source".utf8).write(to: source)
+        try Data("transcript".utf8).write(to: transcript)
+
+        TranscriptLinker(linkDefaults: defaults).rememberTranscript(transcript, for: source)
+        let linker = TranscriptLinker(linkDefaults: defaults)
+        try expect(linker.existingTranscriptURL(for: source) == transcript.standardizedFileURL, "An imported source should find its saved transcript.")
+        let entries = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        try expect(Set(entries) == [source.lastPathComponent, transcript.lastPathComponent], "Recording a link created extra files.")
+
+        let legacyManifest = linker.manifestURL(for: source, outputDirectory: directory)
+        let metadata = linker.metadata(
+            for: makeTranscript(),
+            sourceURL: source,
+            transcriptURLs: [transcript],
+            manifestURL: legacyManifest,
+            modelIdentifier: "test"
+        )
+        try linker.write(metadata)
+        try expect(TranscriptLinker().existingTranscriptURL(for: source) == transcript.standardizedFileURL, "Existing source pointers should still resolve.")
+    }
+
     private static func testTranscriptNamingFallbackAndParsing() throws {
         let sourceURL = URL(fileURLWithPath: "/tmp/BIO-111_Scientific_Method_Recording.m4a")
         let fallback = TranscriptNamingService.deterministicSuggestion(for: sourceURL)
@@ -379,6 +413,11 @@ enum TranscriberCoreSmokeTests {
         let sourceURL = URL(fileURLWithPath: "/tmp/Interview.mov")
         let existingURL = temporaryDirectory.appendingPathComponent("Interview.plain-transcript.txt")
         try "existing".write(to: existingURL, atomically: true, encoding: .utf8)
+        let danglingLink = temporaryDirectory.appendingPathComponent("Interview.plain-transcript-2.txt")
+        try FileManager.default.createSymbolicLink(
+            at: danglingLink,
+            withDestinationURL: temporaryDirectory.appendingPathComponent("Missing.txt")
+        )
 
         let urls = try await exporter.export(
             transcript,
@@ -387,7 +426,7 @@ enum TranscriberCoreSmokeTests {
             formats: [.text]
         )
 
-        try expect(urls.map(\.lastPathComponent) == ["Interview.plain-transcript-2.txt"], "Exporter did not choose the expected unique filename.")
+        try expect(urls.map(\.lastPathComponent) == ["Interview.plain-transcript-3.txt"], "Exporter did not skip occupied filenames.")
         let originalContents = try String(contentsOf: existingURL)
         try expect(originalContents == "existing", "Exporter overwrote an existing file.")
     }

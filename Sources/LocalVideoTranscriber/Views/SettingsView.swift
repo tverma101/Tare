@@ -36,6 +36,7 @@ struct SettingsView: View {
                 }
 
                 Toggle("Create Batch Folder", isOn: $store.createBatchFolder)
+                Toggle("Embed Captions or Lyrics in Media", isOn: $store.attachCaptionedVideoToSource)
 
                 Toggle("Save Plain Transcript", isOn: Binding(
                     get: { store.savesTextTranscript },
@@ -51,7 +52,7 @@ struct SettingsView: View {
             Section("Transcript names") {
                 Toggle("Use smart transcript names", isOn: $store.smartTranscriptNamingEnabled)
 
-                Text("Tare asks FreeLLMAPI for a compact subject and folder name using the transcript excerpt. It only makes a short request while an export is running, never starts a background server, and falls back to the source filename when unavailable.")
+                Text("Tare asks FreeLLMAPI to name the transcript file from a short excerpt during export. If unavailable, Tare uses the source filename.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 

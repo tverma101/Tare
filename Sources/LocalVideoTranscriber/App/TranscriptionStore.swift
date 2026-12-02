@@ -185,7 +185,7 @@ final class TranscriptionStore: ObservableObject {
         } else if UserDefaults.standard.object(forKey: Self.createBatchFolderDefaultsKey) != nil {
             createBatchFolder = UserDefaults.standard.bool(forKey: Self.createBatchFolderDefaultsKey)
         } else {
-            createBatchFolder = true
+            createBatchFolder = false
         }
 
         if let rawSmartNaming = environment["TARE_SMART_NAMING"] {
@@ -198,7 +198,7 @@ final class TranscriptionStore: ObservableObject {
 
         freeLLMAPIKeyConfigured = UserDefaults.standard.bool(forKey: Self.freeLLMAPIKeyConfiguredDefaultsKey)
 
-        attachCaptionedVideoToSource = true
+        attachCaptionedVideoToSource = UserDefaults.standard.bool(forKey: Self.attachCaptionedVideoToSourceDefaultsKey)
 
         if let libraryPath = environment["TARE_LIBRARY_DIR"], !libraryPath.isEmpty {
             libraryDirectory = URL(fileURLWithPath: libraryPath, isDirectory: true)
@@ -447,7 +447,7 @@ final class TranscriptionStore: ObservableObject {
 
         let newJobs = supported.map { sourceURL -> TranscriptionJob in
             var job = TranscriptionJob(sourceURL: sourceURL)
-            job.linkedTranscriptURL = transcriptLinker.existingLink(for: sourceURL)?.primaryTranscriptURL
+            job.linkedTranscriptURL = transcriptLinker.existingTranscriptURL(for: sourceURL)
             return job
         }
         jobs.append(contentsOf: newJobs)
@@ -833,7 +833,7 @@ final class TranscriptionStore: ObservableObject {
             localeIdentifier: localeIdentifier,
             modelIdentifier: effectiveModelIdentifier,
             formats: selectedFormats.intersection(Self.textSidecarFormats),
-            attachCaptionedVideoToSource: true,
+            attachCaptionedVideoToSource: attachCaptionedVideoToSource,
             chunkSeconds: WhisperModelPreset.isGeminiTranscribe(effectiveModelIdentifier) || WhisperModelPreset.usesLongFormInference(effectiveModelIdentifier)
                 ? 0
                 : Self.automaticChunkSeconds,
@@ -1533,10 +1533,6 @@ final class TranscriptionStore: ObservableObject {
             naming = fallbackNaming
         }
 
-        let transcriptDirectory = try OutputFolderPlanner.createTranscriptDirectory(
-            rootDirectory: configuration.outputDirectory,
-            title: naming.folderName
-        )
         let baseName = OutputFolderPlanner.sanitizedBaseName(naming.title)
         var outputURLs: [URL] = []
         let exportFormats = configuration.formats.intersection(Self.textSidecarFormats)
@@ -1546,31 +1542,16 @@ final class TranscriptionStore: ObservableObject {
                 contentsOf: try await exporter.export(
                     transcript,
                     sourceURL: sourceURL,
-                    to: transcriptDirectory,
+                    to: configuration.outputDirectory,
                     formats: exportFormats,
                     baseName: baseName
                 )
             )
         }
 
-        let manifestURL = transcriptLinker.manifestURL(
-            for: sourceURL,
-            outputDirectory: transcriptDirectory,
-            baseName: baseName
-        )
-        var linkMetadata = transcriptLinker.metadata(
-            for: transcript,
-            sourceURL: sourceURL,
-            transcriptURLs: outputURLs,
-            manifestURL: manifestURL,
-            modelIdentifier: configuration.modelIdentifier,
-            displayName: naming.title,
-            folderName: naming.folderName,
-            namingProvider: naming.provider,
-            namingModelIdentifier: naming.modelIdentifier,
-            namingStrategy: naming.strategy,
-            transcriptDirectoryURL: transcriptDirectory
-        )
+        if let primaryTranscript = outputURLs.first {
+            transcriptLinker.rememberTranscript(primaryTranscript, for: sourceURL)
+        }
 
         if configuration.attachCaptionedVideoToSource,
            SupportedMedia.videoExtensions.contains(sourceURL.pathExtension.lowercased()),
@@ -1586,18 +1567,15 @@ final class TranscriptionStore: ObservableObject {
             }
         }
 
-        if AudioLyricsEmbedder.canAttachLyrics(to: sourceURL) {
+        if configuration.attachCaptionedVideoToSource,
+           AudioLyricsEmbedder.canAttachLyrics(to: sourceURL) {
             let attachedAudio = try await audioLyricsEmbedder.attachToSource(
                 sourceURL: sourceURL,
-                lyrics: exporter.appleMusicLyricsDocument(for: transcript),
-                linkMetadata: linkMetadata
+                lyrics: exporter.appleMusicLyricsDocument(for: transcript)
             )
             outputURLs.append(attachedAudio.outputURL)
             outputURLs.append(attachedAudio.backupURL)
         }
-
-        linkMetadata.transcriptPaths = outputURLs.map { $0.standardizedFileURL.path }
-        outputURLs.append(try transcriptLinker.write(linkMetadata))
 
         return outputURLs
     }

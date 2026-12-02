@@ -19,8 +19,8 @@ enum TranscriberBatch {
         var outputRootDirectory = OutputFolderPlanner.defaultRootDirectory()
         var outputWasSpecified = false
         var useSourceOutputDirectory = false
-        var createBatchFolder = true
-        var attachCaptionedVideoToSource = true
+        var createBatchFolder = false
+        var attachCaptionedVideoToSource = false
         var modelIdentifier = WhisperModelPreset.fastMultilingual.id
         var localeIdentifier = WhisperLanguagePreset.auto.id
         var chunkSeconds = 600
@@ -50,6 +50,11 @@ enum TranscriberBatch {
         if arguments.contains("--output-source-folder") {
             arguments.removeAll { $0 == "--output-source-folder" }
             useSourceOutputDirectory = true
+        }
+
+        if arguments.contains("--batch-folder") {
+            arguments.removeAll { $0 == "--batch-folder" }
+            createBatchFolder = true
         }
 
         if arguments.contains("--flat-output") {
@@ -179,17 +184,9 @@ enum TranscriberBatch {
                 )
             }
 
-            let manifestURL = transcriptLinker.manifestURL(
-                for: sourceURL,
-                outputDirectory: outputDirectory
-            )
-            let linkMetadata = transcriptLinker.metadata(
-                for: transcript,
-                sourceURL: sourceURL,
-                transcriptURLs: outputURLs,
-                manifestURL: manifestURL,
-                modelIdentifier: effectiveModelIdentifier
-            )
+            if let primaryTranscript = outputURLs.first {
+                transcriptLinker.rememberTranscript(primaryTranscript, for: sourceURL)
+            }
 
             if attachCaptionedVideoToSource,
                SupportedMedia.videoExtensions.contains(sourceURL.pathExtension.lowercased()),
@@ -216,16 +213,12 @@ enum TranscriberBatch {
                 logStep("Embedding lyrics in source audio", offset: offset, total: inputURLs.count, startedAt: batchStartedAt)
                 let attachedAudio = try await audioLyricsEmbedder.attachToSource(
                     sourceURL: sourceURL,
-                    lyrics: exporter.appleMusicLyricsDocument(for: transcript),
-                    linkMetadata: linkMetadata
+                    lyrics: exporter.appleMusicLyricsDocument(for: transcript)
                 )
                 outputURLs.append(attachedAudio.outputURL)
                 printLine("  attached lyrics \(attachedAudio.outputURL.path)")
                 printLine("  backup \(attachedAudio.backupURL.path)")
             }
-
-            let writtenManifestURL = try transcriptLinker.write(linkMetadata)
-            outputURLs.append(writtenManifestURL)
 
             for outputURL in outputURLs {
                 printLine("  wrote \(outputURL.path)")
@@ -239,9 +232,9 @@ enum TranscriberBatch {
     private static func printUsage() {
         print(
             """
-            usage: TranscriberBatch [--output DIR] [--output-source-folder] [--flat-output] [--attach-to-source] [--model MODEL] [--language auto|CODE] [--chunk-seconds N] [--chunk-workers N] [--formats text,timestampedText] FILE...
+            usage: TranscriberBatch [--output DIR] [--output-source-folder] [--batch-folder|--flat-output] [--attach-to-source] [--model MODEL] [--language auto|CODE] [--chunk-seconds N] [--chunk-workers N] [--formats text,timestampedText] FILE...
 
-            Supported videos and audio files are embedded automatically. Sidecar text defaults to a plain transcript; timestampedText adds the annotated text file.
+            Writes plain text directly to the output folder by default. Use --batch-folder to group a run and --attach-to-source to embed captions or lyrics in supported media. Use --formats text,timestampedText for both text formats.
             """
         )
     }
