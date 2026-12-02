@@ -31,7 +31,7 @@ def transcribe_voxtral(args, language):
         from mlx_voxtral import VoxtralProcessor, load_voxtral_model
     except Exception as exc:
         raise RuntimeError(
-            "Voxtral dependencies are missing. Run script/setup_transcription_backend.sh."
+            "Voxtral dependencies are missing. Open Tare's Models tab and download or repair the selected model backend."
         ) from exc
 
     duration = media_duration(args.audio)

@@ -30,6 +30,11 @@ enum TranscriberCoreSmokeTests {
             return
         }
 
+        if CommandLine.arguments.contains("--ffmpeg-repair") {
+            try await testManagedFFmpegRepair()
+            return
+        }
+
         if CommandLine.arguments.contains("--exports-only") {
             try await testExportsTextSRTVTTAndJSON()
             try await testExportsTimestampedTranscriptWhenRequested()
@@ -116,6 +121,30 @@ enum TranscriberCoreSmokeTests {
         print("Runtime bootstrap smoke test passed")
     }
 
+    private static func testManagedFFmpegRepair() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        setenv("TARE_USE_SYSTEM_FFMPEG", "0", 1)
+        setenv("TARE_RUNTIME_ROOT", temporaryDirectory.appendingPathComponent("runtime-root").path, 1)
+
+        let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+        try FileManager.default.removeItem(at: ffmpegURL)
+
+        let sourceURL = temporaryDirectory.appendingPathComponent("repair-input.aiff")
+        _ = try await ProcessRunner().run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/say"),
+            arguments: ["-o", sourceURL.path, "ffmpeg repair test"],
+            forwardOutput: false,
+            inheritEnvironment: false
+        )
+        let extractor = try FFmpegAudioExtractor(ffmpegURL: ffmpegURL)
+        let audioURL = try await extractor.extractAudio(from: sourceURL)
+        try expect(FileManager.default.isExecutableFile(atPath: ffmpegURL.path), "Deleted managed ffmpeg should be reinstalled before extraction.")
+        try expect(FileManager.default.fileExists(atPath: audioURL.path), "Extraction should succeed after ffmpeg repair.")
+        print("Managed ffmpeg repair smoke test passed")
+    }
+
     private static func testZeroSetupTranscription() async throws {
         let temporaryDirectory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
@@ -140,8 +169,10 @@ enum TranscriberCoreSmokeTests {
             inheritEnvironment: false
         )
 
+        try FileManager.default.removeItem(at: ffmpegURL)
         let extractor = try FFmpegAudioExtractor(ffmpegURL: ffmpegURL)
         let audioURL = try await extractor.extractAudio(from: sourceURL)
+        try expect(FileManager.default.isExecutableFile(atPath: ffmpegURL.path), "Managed ffmpeg should repair itself when deleted before extraction.")
         let duration = try await extractor.duration(of: audioURL)
         try expect(duration > 0.5, "Managed ffmpeg should measure generated speech duration.")
 

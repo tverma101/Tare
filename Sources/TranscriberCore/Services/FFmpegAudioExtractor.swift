@@ -41,6 +41,14 @@ public final class FFmpegAudioExtractor {
         self.ffmpegURL = resolvedURL
     }
 
+    private func currentFFmpegURL() async throws -> URL {
+        if fileManager.isExecutableFile(atPath: ffmpegURL.path),
+           await Self.ffmpegWorks(at: ffmpegURL, runner: runner) {
+            return ffmpegURL
+        }
+        return try await Self.ensureFFmpegAvailable(runner: runner)
+    }
+
     public func extractAudio(from sourceURL: URL, preserveSourceQuality: Bool = false) async throws -> URL {
         let directory = fileManager.temporaryDirectory
             .appendingPathComponent("Tare", isDirectory: true)
@@ -68,10 +76,11 @@ public final class FFmpegAudioExtractor {
             arguments += ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]
         }
         arguments.append(outputURL.path)
+        let resolvedFFmpegURL = try await currentFFmpegURL()
 
         do {
             _ = try await runner.run(
-                executableURL: ffmpegURL,
+                executableURL: resolvedFFmpegURL,
                 arguments: arguments
             )
             try validateOutputFile(outputURL)
@@ -120,10 +129,11 @@ public final class FFmpegAudioExtractor {
             arguments += ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]
         }
         arguments.append(outputURL.path)
+        let resolvedFFmpegURL = try await currentFFmpegURL()
 
         do {
             _ = try await runner.run(
-                executableURL: ffmpegURL,
+                executableURL: resolvedFFmpegURL,
                 arguments: arguments
             )
             try validateOutputFile(outputURL)
@@ -139,9 +149,11 @@ public final class FFmpegAudioExtractor {
     }
 
     public func duration(of audioURL: URL) async throws -> TimeInterval {
+        let resolvedFFmpegURL = try await currentFFmpegURL()
+
         do {
             let result = try await runner.run(
-                executableURL: ffmpegURL,
+                executableURL: resolvedFFmpegURL,
                 arguments: [
                     "-hide_banner",
                     "-nostdin",
@@ -164,10 +176,11 @@ public final class FFmpegAudioExtractor {
     }
 
     public func silenceBoundaries(of audioURL: URL) async throws -> [TimeInterval] {
+        let resolvedFFmpegURL = try await currentFFmpegURL()
         let result: ProcessResult
         do {
             result = try await runner.run(
-                executableURL: ffmpegURL,
+                executableURL: resolvedFFmpegURL,
                 arguments: [
                     "-hide_banner",
                     "-nostats",
@@ -187,9 +200,11 @@ public final class FFmpegAudioExtractor {
     }
 
     public func measureAudioLevel(of sourceURL: URL) async throws -> AudioLevelReport {
+        let resolvedFFmpegURL = try await currentFFmpegURL()
+
         do {
             let result = try await runner.run(
-                executableURL: ffmpegURL,
+                executableURL: resolvedFFmpegURL,
                 arguments: [
                     "-hide_banner",
                     "-nostats",
@@ -231,12 +246,14 @@ public final class FFmpegAudioExtractor {
     }
 
     public static func ensureFFmpegAvailable(runner: ProcessRunner = ProcessRunner()) async throws -> URL {
-        if let existing = resolveExecutable(named: "ffmpeg") {
+        if let existing = resolveExecutable(named: "ffmpeg"),
+           await ffmpegWorks(at: existing, runner: runner) {
             return existing
         }
 
         let managedFFmpeg = managedMediaToolURL(named: "ffmpeg")
-        if FileManager.default.isExecutableFile(atPath: managedFFmpeg.path) {
+        if FileManager.default.isExecutableFile(atPath: managedFFmpeg.path),
+           await ffmpegWorks(at: managedFFmpeg, runner: runner) {
             return managedFFmpeg
         }
 
@@ -252,6 +269,19 @@ public final class FFmpegAudioExtractor {
             throw FFmpegAudioExtractorError.ffmpegUnavailable("The downloaded ffmpeg executable did not install correctly.")
         }
         return managedFFmpeg
+    }
+
+    private static func ffmpegWorks(at executableURL: URL, runner: ProcessRunner) async -> Bool {
+        guard let result = try? await runner.run(
+            executableURL: executableURL,
+            arguments: ["-version"],
+            environment: WhisperTranscriptionService.transcriptionEnvironment(),
+            forwardOutput: false,
+            inheritEnvironment: false
+        ) else {
+            return false
+        }
+        return result.exitCode == 0 && result.stdout.contains("ffmpeg version")
     }
 
     private static func installManagedFFmpeg(runner: ProcessRunner) async throws {

@@ -153,7 +153,7 @@ def transcribe_mlx_audio(args, language):
         from mlx_audio.stt import load
     except Exception as exc:
         raise RuntimeError(
-            "MLX-Audio dependencies are missing. Run script/setup_transcription_backend.sh."
+            "MLX-Audio dependencies are missing. Open Tare's Models tab and download or repair the selected model backend."
         ) from exc
 
     print(f"MLX-Audio: loading {args.model}", file=sys.stderr, flush=True)
@@ -215,7 +215,7 @@ def transcribe_parakeet(args, language):
         from parakeet_mlx import from_pretrained
     except Exception as exc:
         raise RuntimeError(
-            "Parakeet dependencies are missing. Run script/setup_transcription_backend.sh."
+            "Parakeet dependencies are missing. Open Tare's Models tab and download or repair the selected model backend."
         ) from exc
 
     chunk_duration = env_int("TARE_PARAKEET_CHUNK_SECONDS", None, 120)
@@ -292,7 +292,7 @@ def transcribe_moss(args, language):
         )
     except Exception as exc:
         raise RuntimeError(
-            "MOSS dependencies are missing. Run script/setup_transcription_backend.sh."
+            "MOSS dependencies are missing. Open Tare's Models tab and download or repair the selected model backend."
         ) from exc
 
     duration = media_duration(args.audio)
