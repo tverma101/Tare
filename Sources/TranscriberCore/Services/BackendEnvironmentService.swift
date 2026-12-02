@@ -24,7 +24,7 @@ public enum BackendEnvironmentError: Error, LocalizedError {
         case .installerMissing:
             return "Tare's backend installer is missing from the app bundle."
         case .pythonMissing:
-            return "Python 3.10 or newer was not found. Install it with `brew install python@3.12`, then retry. Tare keeps this runtime outside the app so the DMG stays small."
+            return "Python 3.10 or newer was not found. Install it with brew install python@3.12, then retry. Tare keeps this runtime outside the app so the DMG stays small."
         case .invalidStatus:
             return "Tare's backend installer returned an invalid status."
         case .installFailed(let message):

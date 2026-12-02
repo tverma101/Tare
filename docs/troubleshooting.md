@@ -14,7 +14,7 @@ If installation still fails, remove that `.venv` directory and retry so a partia
 
 ## A cached model is shown as unusable
 
-Open Models and read the message on the model row. Common causes are an incomplete Hugging Face snapshot, a missing backend profile, or a device memory limit. Use **Install backend** when offered. If the snapshot itself is incomplete, remove it and download again.
+Open Models and read the message on the model row. Common causes are an incomplete Hugging Face snapshot, a missing backend profile, or a device memory limit. Use **Repair installation** when offered. If the snapshot itself is incomplete, remove it and download again.
 
 Canary-Qwen can be completely cached but still unusable on a 16 GB Mac because its full-precision load exceeds the available Metal buffer limit. Use Parakeet v3 or Qwen3-ASR 1.7B 6-bit instead.
 

@@ -88,7 +88,7 @@ struct ModelsView: View {
                     .font(.title2.weight(.semibold))
                 Text("Tare uses supported models already in your local Hugging Face cache.")
                     .foregroundStyle(.secondary)
-                Text("Model files are never bundled with the app or DMG. The first download installs only the compact backend that model needs.")
+                Text("Model files are never bundled with the app or DMG. The first download installs only the backend profile that model needs.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
@@ -118,7 +118,7 @@ struct ModelsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("No supported local models found", systemImage: "cube.transparent")
                 .font(.headline)
-            Text("Choose a model below to download it and install its required backend on demand. If Python 3.10+ is missing, install it with `brew install python@3.12` first.")
+            Text("Choose a model below to download it and install its required backend on demand. If Python 3.10+ is missing, install it with brew install python@3.12 first.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -132,7 +132,7 @@ struct ModelsView: View {
             ? (status?.issueMessage ?? "The cached snapshot is not usable by Tare.")
             : "This model is not present in the local cache."
         return Label {
-            Text("\(preset.displayName) is selected but cannot run. \(detail) Choose an available model below or use the collapsed section.")
+            Text("\(preset.displayName) is selected but cannot run. \(detail) Use an available model below or repair the selection from the download section.")
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: "exclamationmark.triangle")
@@ -180,6 +180,13 @@ struct ModelsView: View {
                     .controlSize(.small)
             }
 
+            if !isActive {
+                Button("Use") {
+                    store.selectModel(preset)
+                }
+                .disabled(store.modelOperation != nil)
+            }
+
             Button("Remove") {
                 Task { await store.removeModel(preset) }
             }
@@ -213,8 +220,8 @@ struct ModelsView: View {
 
             if needsRepair {
                 if status?.issueMessage?.localizedStandardContains("backend") == true {
-                    Button("Install backend") {
-                        Task { await store.downloadModel(preset) }
+                    Button("Repair installation") {
+                        Task { await store.repairModel(preset) }
                     }
                     .disabled(store.modelOperation != nil)
                 } else {

@@ -60,7 +60,7 @@ public enum ModelManagerError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .pythonMissing:
-            return "The local transcription backend is not installed yet. Downloading a local model installs the compact backend it needs; Python 3.10 or newer must be installed first."
+            return "The local transcription backend is not installed yet. Downloading a local model installs the backend profile it needs; Python 3.10 or newer must be installed first."
         case .scriptMissing:
             return "The model manager script is missing from the app bundle."
         case .unsupportedModel(let identifier):

@@ -1244,6 +1244,12 @@ final class TranscriptionStore: ObservableObject {
         }
     }
 
+    func repairModel(_ preset: WhisperModelPreset) async {
+        await performModelOperation("Repairing \(preset.displayName)", preset: preset) { modelManager in
+            try await modelManager.download(modelIdentifier: preset.id)
+        }
+    }
+
     func installModel(_ preset: WhisperModelPreset) async {
         await performModelOperation("Installing \(preset.displayName)", preset: preset) { modelManager in
             try await modelManager.install(modelIdentifier: preset.id)

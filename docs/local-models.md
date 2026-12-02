@@ -17,8 +17,8 @@ Parakeet v3 (`mlx-community/parakeet-tdt-0.6b-v3`) is the default because it is 
 | Profile | Used for | Notes |
 | --- | --- | --- |
 | `core` | shared cache/runtime support | Always installed first; small shared base. |
-| `parakeet` | Parakeet v3 | Recommended default. |
-| `whisper` | MLX Whisper models | Larger because `mlx-whisper` pulls its own numeric/ML dependencies. |
+| `parakeet` | Parakeet v3 | Recommended default; about 295 MB including the shared core in validation. |
+| `whisper` | MLX Whisper models | About 536 MB including the shared core because word timestamps need Numba/SciPy; the unused PyTorch dependency is deliberately omitted. |
 | `mlx-audio` | Qwen3-ASR, Cohere, realtime Voxtral, Voxtral Small | Installed from the pinned upstream `mlx-audio` commit. |
 | `voxtral` | Voxtral Mini 3B 8-bit dense encoder | Uses pinned `mlx-voxtral`. |
 | `canary` | Canary-Qwen | Experimental and memory-intensive. |
