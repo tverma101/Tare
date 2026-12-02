@@ -147,7 +147,7 @@ public struct WhisperModelPreset: Identifiable, Hashable, Sendable {
     public static let mossDiarize = WhisperModelPreset(
         id: "OpenMOSS-Team/MOSS-Transcribe-Diarize",
         displayName: "MOSS-Diarize 0.9B",
-        detail: "Speaker-aware long-form local",
+        detail: "Speaker-aware long-form local · requires explicit remote-code opt-in",
         isMultilingual: true,
         backend: .moss,
         supportsWordTimestamps: false
@@ -259,7 +259,7 @@ public struct WhisperModelPreset: Identifiable, Hashable, Sendable {
         let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         switch trimmed.lowercased() {
         case "":
-            return fastMultilingual.id
+            return parakeetV3.id
         case "gemini-3.5-transcribe",
             "gemini_3.5_transcribe",
             "gemini_3_5_transcribe",

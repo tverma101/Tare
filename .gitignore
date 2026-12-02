@@ -15,3 +15,6 @@ docs/ux/
 
 # Generated iconutil intermediate; the original PNG and compiled .icns remain tracked.
 /Assets/Tare.iconset/
+
+# Local backend installation metadata
+backend-state.json

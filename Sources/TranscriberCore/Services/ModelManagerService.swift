@@ -60,7 +60,7 @@ public enum ModelManagerError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .pythonMissing:
-            return "The local Python environment was not found. Run script/setup_transcription_backend.sh."
+            return "The local transcription backend is not installed yet. Downloading a local model automatically prepares the backend profile it needs."
         case .scriptMissing:
             return "The model manager script is missing from the app bundle."
         case .unsupportedModel(let identifier):
@@ -80,33 +80,46 @@ public enum ModelManagerError: Error, LocalizedError {
 
 public final class ModelManagerService {
     private let runner: ProcessRunner
-    private let pythonURL: URL
+    private var pythonURL: URL?
     private let scriptURL: URL
+    private let backendService: BackendEnvironmentService?
     private let decoder = JSONDecoder()
 
     public init(
         runner: ProcessRunner = ProcessRunner(),
         pythonURL: URL? = nil,
-        scriptURL: URL? = nil
+        scriptURL: URL? = nil,
+        backendService: BackendEnvironmentService? = nil
     ) throws {
         self.runner = runner
 
-        guard let resolvedPythonURL = pythonURL ?? WhisperTranscriptionService.resolvePythonURL() else {
-            throw ModelManagerError.pythonMissing
-        }
         guard let resolvedScriptURL = scriptURL ?? Self.resolveScriptURL() else {
             throw ModelManagerError.scriptMissing
         }
 
-        self.pythonURL = resolvedPythonURL
+        self.pythonURL = pythonURL ?? WhisperTranscriptionService.resolvePythonURL()
         self.scriptURL = resolvedScriptURL
+        self.backendService = backendService ?? (try? BackendEnvironmentService(runner: runner))
     }
 
     public func status(for modelIdentifier: String) async throws -> ModelStatus {
-        try await run(action: "status", modelIdentifier: modelIdentifier)
+        guard pythonURL != nil else {
+            let normalized = WhisperModelPreset.normalizedIdentifier(modelIdentifier)
+            return ModelStatus(
+                modelIdentifier: normalized,
+                isAvailable: false,
+                isUsable: false,
+                issueMessage: ModelManagerError.pythonMissing.localizedDescription,
+                sizeBytes: 0,
+                cachePath: nil
+            )
+        }
+        return try await run(action: "status", modelIdentifier: modelIdentifier)
     }
 
     public func localModels() async throws -> [ModelStatus] {
+        guard let pythonURL else { return [] }
+
         var environment = WhisperTranscriptionService.transcriptionEnvironment()
         environment["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 
@@ -116,7 +129,8 @@ public final class ModelManagerService {
                 executableURL: pythonURL,
                 arguments: [scriptURL.path, "--action", "inventory"],
                 environment: environment,
-                forwardOutput: false
+                forwardOutput: false,
+                inheritEnvironment: false
             )
         } catch {
             throw ModelManagerError.cacheInspectionFailed
@@ -134,21 +148,33 @@ public final class ModelManagerService {
     }
 
     public func download(modelIdentifier: String) async throws -> ModelStatus {
-        try await run(action: "download", modelIdentifier: modelIdentifier)
+        try await run(action: "download", modelIdentifier: modelIdentifier, installBackend: true)
     }
 
     public func install(modelIdentifier: String) async throws -> ModelStatus {
-        try await run(action: "install", modelIdentifier: modelIdentifier)
+        try await run(action: "install", modelIdentifier: modelIdentifier, installBackend: true)
     }
 
     public func remove(modelIdentifier: String) async throws -> ModelStatus {
         try await run(action: "remove", modelIdentifier: modelIdentifier)
     }
 
-    private func run(action: String, modelIdentifier: String) async throws -> ModelStatus {
+    private func run(
+        action: String,
+        modelIdentifier: String,
+        installBackend: Bool = false
+    ) async throws -> ModelStatus {
         let normalized = WhisperModelPreset.normalizedIdentifier(modelIdentifier)
         guard let preset = WhisperModelPreset.preset(for: normalized), preset.isLocal else {
             throw ModelManagerError.unsupportedModel(modelIdentifier)
+        }
+
+        if installBackend {
+            try await ensureBackend(for: preset)
+        }
+
+        guard let pythonURL else {
+            throw ModelManagerError.pythonMissing
         }
 
         var environment = WhisperTranscriptionService.transcriptionEnvironment()
@@ -164,7 +190,8 @@ public final class ModelManagerService {
                     "--model", normalized
                 ],
                 environment: environment,
-                forwardOutput: false
+                forwardOutput: false,
+                inheritEnvironment: false
             )
         } catch {
             let modelName = preset.displayName
@@ -182,6 +209,18 @@ public final class ModelManagerService {
         }
     }
 
+    private func ensureBackend(for preset: WhisperModelPreset) async throws {
+        guard let backendService else {
+            throw ModelManagerError.pythonMissing
+        }
+        let status = try await backendService.install(profile: preset.backendProfile)
+        if let pythonPath = status.pythonPath {
+            pythonURL = URL(fileURLWithPath: pythonPath)
+        } else {
+            pythonURL = BackendEnvironmentService.installedPythonURL()
+        }
+    }
+
     private static func resolveScriptURL() -> URL? {
         let environment = ProcessInfo.processInfo.environment
         if let path = environment["TARE_MODEL_SCRIPT"], FileManager.default.fileExists(atPath: path) {
@@ -193,22 +232,29 @@ public final class ModelManagerService {
             return bundleResourceURL
         }
 
-        let bundleURL = Bundle.main.bundleURL
-        let roots = [
-            URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
-            bundleURL.deletingLastPathComponent().deletingLastPathComponent(),
-            bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        ]
-        var seenPaths = Set<String>()
-        for root in roots {
-            let path = root.standardizedFileURL.path
-            guard seenPaths.insert(path).inserted else { continue }
-            let candidate = root.appendingPathComponent("script/manage_models.py")
-            if FileManager.default.fileExists(atPath: candidate.path) {
-                return candidate
-            }
-        }
+        return WhisperTranscriptionService.candidateRootURLs()
+            .map { $0.appendingPathComponent("script/manage_models.py") }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+}
 
-        return nil
+private extension WhisperModelPreset {
+    var backendProfile: String {
+        switch backend {
+        case .mlxWhisper:
+            return "whisper"
+        case .mlxAudio:
+            return "mlx-audio"
+        case .canary:
+            return "canary"
+        case .mlxVoxtral:
+            return "voxtral"
+        case .parakeet:
+            return "parakeet"
+        case .moss:
+            return "moss"
+        case .geminiTranscribe:
+            return "core"
+        }
     }
 }

@@ -166,18 +166,24 @@ def get_embed_tokens(model):
 
 
 def media_duration(path: str) -> float:
+    import re
+    import shutil
     import subprocess
 
+    ffmpeg = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+    if not shutil.which("ffmpeg") and not Path(ffmpeg).exists():
+        return 0.2
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
+        [ffmpeg, "-hide_banner", "-nostdin", "-i", path, "-f", "null", "-"],
         capture_output=True,
         text=True,
         check=False,
     )
-    try:
-        return float(result.stdout.strip())
-    except (TypeError, ValueError):
+    match = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr)
+    if not match:
         return 0.2
+    hours, minutes, seconds = (float(part) for part in match.groups())
+    return max(0.2, hours * 3600 + minutes * 60 + seconds)
 
 
 def _require_files(root: Path, filenames):

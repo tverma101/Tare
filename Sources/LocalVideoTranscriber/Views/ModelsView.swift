@@ -44,7 +44,7 @@ struct ModelsView: View {
                     if !store.downloadableModelPresets.isEmpty {
                         DisclosureGroup("Download another model", isExpanded: $isShowingDownloadCatalog) {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("Downloads go to your existing Hugging Face cache. Tare never puts model files in the app or DMG.")
+                                Text("Downloads go to your existing Hugging Face cache. Tare never puts model files or a monolithic Python environment in the app or DMG.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
 
@@ -88,7 +88,7 @@ struct ModelsView: View {
                     .font(.title2.weight(.semibold))
                 Text("Tare uses supported models already in your local Hugging Face cache.")
                     .foregroundStyle(.secondary)
-                Text("Model files are never bundled with the app or DMG.")
+                Text("Model files are never bundled with the app or DMG. The first download installs only the backend profile that model needs.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
@@ -118,7 +118,7 @@ struct ModelsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("No supported local models found", systemImage: "cube.transparent")
                 .font(.headline)
-            Text("Tare will use a model as soon as it appears in the local Hugging Face cache. Refresh after installing one, or expand “Download another model” below.")
+            Text("Choose a model below to download it. Tare automatically prepares its private Python runtime and required backend; nothing else needs to be installed.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -132,7 +132,7 @@ struct ModelsView: View {
             ? (status?.issueMessage ?? "The cached snapshot is not usable by Tare.")
             : "This model is not present in the local cache."
         return Label {
-            Text("\(preset.displayName) is selected but cannot run. \(detail) Choose an available model below or use the collapsed section.")
+            Text("\(preset.displayName) is selected but cannot run. \(detail) Use an available model below or repair the selection from the download section.")
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: "exclamationmark.triangle")
@@ -180,6 +180,13 @@ struct ModelsView: View {
                     .controlSize(.small)
             }
 
+            if !isActive {
+                Button("Use") {
+                    store.selectModel(preset)
+                }
+                .disabled(store.modelOperation != nil)
+            }
+
             Button("Remove") {
                 Task { await store.removeModel(preset) }
             }
@@ -212,10 +219,17 @@ struct ModelsView: View {
             Spacer()
 
             if needsRepair {
-                Button("Remove") {
-                    Task { await store.removeModel(preset) }
+                if status?.issueMessage?.localizedStandardContains("backend") == true {
+                    Button("Repair installation") {
+                        Task { await store.repairModel(preset) }
+                    }
+                    .disabled(store.modelOperation != nil)
+                } else {
+                    Button("Remove") {
+                        Task { await store.removeModel(preset) }
+                    }
+                    .disabled(store.modelOperation != nil || isActive)
                 }
-                .disabled(store.modelOperation != nil || isActive)
             } else {
                 Button("Download") {
                     Task { await store.downloadModel(preset) }

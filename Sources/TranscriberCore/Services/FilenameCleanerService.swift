@@ -8,11 +8,11 @@ public enum FilenameCleanerError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .cleanerMissing:
-            return "Name Clean helper was not found."
+            return "Tare's filename cleaner was not found."
         case .pythonMissing:
-            return "python3 was not found."
+            return "Tare could not prepare the private Python runtime used for filename cleaning."
         case .invalidJSON(let message):
-            return "Name Clean returned unreadable JSON: \(message)"
+            return "The filename cleaner returned unreadable JSON: \(message)"
         }
     }
 }
@@ -72,11 +72,15 @@ public final class FilenameCleanerService {
             candidates.append(override)
         }
 
-        candidates.append(contentsOf: [
-            "~/Library/Application Support/NameClean/clean-name-cli.py",
-            "~/Experiemnts/NameCleanApp/clean-name-cli.py",
-            "~/Name Clean/NameCleanApp/clean-name-cli.py"
-        ])
+        if let bundledCleaner = Bundle.main.resourceURL?.appendingPathComponent("clean_names.py"),
+           fileManager.fileExists(atPath: bundledCleaner.path) {
+            candidates.append(bundledCleaner.path)
+        }
+
+        candidates.append("~/Library/Application Support/Tare/clean_names.py")
+        candidates.append(contentsOf: WhisperTranscriptionService.candidateRootURLs().map {
+            $0.appendingPathComponent("script/clean_names.py").path
+        })
 
         return candidates
             .map(expandedURL)
@@ -100,7 +104,12 @@ public final class FilenameCleanerService {
             throw FilenameCleanerError.cleanerMissing
         }
 
-        guard let pythonURL = Self.python3URL() else {
+        var pythonURL = Self.python3URL()
+        if pythonURL == nil,
+           let backendService = try? BackendEnvironmentService(runner: runner) {
+            pythonURL = try? await backendService.pythonRuntimeURL()
+        }
+        guard let pythonURL else {
             throw FilenameCleanerError.pythonMissing
         }
 
@@ -113,15 +122,22 @@ public final class FilenameCleanerService {
     }
 
     private static func python3URL(fileManager: FileManager = .default) -> URL? {
-        let candidates = [
+        var candidates = [String]()
+        if let runtimeRoot = ProcessInfo.processInfo.environment["TARE_RUNTIME_ROOT"], !runtimeRoot.isEmpty {
+            candidates.append("\(runtimeRoot)/Tare/runtime/python/bin/python")
+        }
+        candidates.append("\(NSHomeDirectory())/Library/Application Support/Tare/runtime/python/bin/python")
+        candidates.append(contentsOf: [
             "/usr/bin/python3",
             "/opt/homebrew/bin/python3",
             "/usr/local/bin/python3"
-        ].map { URL(fileURLWithPath: $0) }
+        ])
 
-        return candidates.first {
-            fileManager.isExecutableFile(atPath: $0.path)
-        }
+        return candidates
+            .map { URL(fileURLWithPath: $0) }
+            .first {
+                fileManager.isExecutableFile(atPath: $0.path)
+            }
     }
 }
 

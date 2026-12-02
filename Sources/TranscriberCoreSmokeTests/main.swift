@@ -20,6 +20,21 @@ enum TranscriberCoreSmokeTests {
             return
         }
 
+        if CommandLine.arguments.contains("--runtime-bootstrap") {
+            try await testRuntimeBootstrapDownloads()
+            return
+        }
+
+        if CommandLine.arguments.contains("--zero-setup-transcription") {
+            try await testZeroSetupTranscription()
+            return
+        }
+
+        if CommandLine.arguments.contains("--ffmpeg-repair") {
+            try await testManagedFFmpegRepair()
+            return
+        }
+
         if CommandLine.arguments.contains("--exports-only") {
             try await testExportsTextSRTVTTAndJSON()
             try await testExportsTimestampedTranscriptWhenRequested()
@@ -77,6 +92,99 @@ enum TranscriberCoreSmokeTests {
         try testSupportedMediaRecognizesDefaultPlayerFormats()
         try testPreferredMacCompatibleURLsChooseQuickTimeFriendlyVariant()
         print("TranscriberCoreSmokeTests passed")
+    }
+
+    private static func testRuntimeBootstrapDownloads() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        setenv("TARE_USE_SYSTEM_FFMPEG", "0", 1)
+        setenv("TARE_USE_SYSTEM_PYTHON", "0", 1)
+        setenv("TARE_RUNTIME_ROOT", temporaryDirectory.appendingPathComponent("runtime-root").path, 1)
+        setenv("TARE_BACKEND_VENV", temporaryDirectory.appendingPathComponent("backend-venv").path, 1)
+
+        let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+        let ffmpegVersion = try await ProcessRunner().run(
+            executableURL: ffmpegURL,
+            arguments: ["-version"],
+            environment: WhisperTranscriptionService.transcriptionEnvironment(),
+            forwardOutput: false,
+            inheritEnvironment: false
+        )
+        try expect(ffmpegVersion.stdout.contains("ffmpeg version"), "Managed ffmpeg should report its version.")
+        try expect(FileManager.default.fileExists(atPath: ffmpegURL.deletingLastPathComponent().appendingPathComponent("FFMPEG-LICENSE.txt").path), "Managed ffmpeg should keep its license notice beside the executable.")
+
+        let backend = try BackendEnvironmentService()
+        let status = try await backend.install(profile: "core")
+        try expect(status.isInstalled, "Managed Python should install the core backend.")
+        try expect(status.pythonPath?.contains(temporaryDirectory.path) == true, "Core backend should use the test virtual environment.")
+        print("Runtime bootstrap smoke test passed")
+    }
+
+    private static func testManagedFFmpegRepair() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        setenv("TARE_USE_SYSTEM_FFMPEG", "0", 1)
+        setenv("TARE_RUNTIME_ROOT", temporaryDirectory.appendingPathComponent("runtime-root").path, 1)
+
+        let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+        try FileManager.default.removeItem(at: ffmpegURL)
+
+        let sourceURL = temporaryDirectory.appendingPathComponent("repair-input.aiff")
+        _ = try await ProcessRunner().run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/say"),
+            arguments: ["-o", sourceURL.path, "ffmpeg repair test"],
+            forwardOutput: false,
+            inheritEnvironment: false
+        )
+        let extractor = try FFmpegAudioExtractor(ffmpegURL: ffmpegURL)
+        let audioURL = try await extractor.extractAudio(from: sourceURL)
+        try expect(FileManager.default.isExecutableFile(atPath: ffmpegURL.path), "Deleted managed ffmpeg should be reinstalled before extraction.")
+        try expect(FileManager.default.fileExists(atPath: audioURL.path), "Extraction should succeed after ffmpeg repair.")
+        print("Managed ffmpeg repair smoke test passed")
+    }
+
+    private static func testZeroSetupTranscription() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        setenv("TARE_USE_SYSTEM_FFMPEG", "0", 1)
+        setenv("TARE_USE_SYSTEM_PYTHON", "0", 1)
+        setenv("TARE_RUNTIME_ROOT", temporaryDirectory.appendingPathComponent("runtime-root").path, 1)
+        setenv("TARE_BACKEND_VENV", temporaryDirectory.appendingPathComponent("backend-venv").path, 1)
+
+        let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+        let backendStatus = try await BackendEnvironmentService().install(profile: "whisper")
+        try expect(backendStatus.isInstalled, "Whisper backend should install into the isolated test environment.")
+
+        let sourceURL = temporaryDirectory.appendingPathComponent("zero-setup.aiff")
+        _ = try await ProcessRunner().run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/say"),
+            arguments: [
+                "-o", sourceURL.path,
+                "This is a zero setup transcription test."
+            ],
+            forwardOutput: false,
+            inheritEnvironment: false
+        )
+
+        try FileManager.default.removeItem(at: ffmpegURL)
+        let extractor = try FFmpegAudioExtractor(ffmpegURL: ffmpegURL)
+        let audioURL = try await extractor.extractAudio(from: sourceURL)
+        try expect(FileManager.default.isExecutableFile(atPath: ffmpegURL.path), "Managed ffmpeg should repair itself when deleted before extraction.")
+        let duration = try await extractor.duration(of: audioURL)
+        try expect(duration > 0.5, "Managed ffmpeg should measure generated speech duration.")
+
+        let transcriber = try WhisperTranscriptionService()
+        let transcript = try await transcriber.transcribe(
+            audioURL: audioURL,
+            sourceName: sourceURL.lastPathComponent,
+            localeIdentifier: "en_US",
+            modelIdentifier: WhisperModelPreset.fastestMultilingual.id
+        )
+        try expect(!transcript.fullText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Zero-setup transcription should produce text.")
+        print("Zero setup transcription smoke test passed: \(transcript.fullText)")
     }
 
     private static func testExportsTextSRTVTTAndJSON() async throws {
@@ -891,10 +999,18 @@ enum TranscriberCoreSmokeTests {
     }
 
     private static func testWhisperEnvironmentIncludesHomebrewPath() throws {
-        let environment = WhisperTranscriptionService.transcriptionEnvironment(processEnvironment: ["PATH": "/usr/bin:/bin"])
+        let environment = WhisperTranscriptionService.transcriptionEnvironment(processEnvironment: [
+            "PATH": "/usr/bin:/bin",
+            "HOME": "/tmp/tare-home",
+            "UNRELATED_API_TOKEN": "must-not-forward",
+            "TARE_ALLOW_REMOTE_CODE": "1"
+        ])
         try expect(environment["PYTHONUNBUFFERED"] == "1", "Whisper environment should run Python unbuffered.")
         try expect(environment["PATH"]?.contains("/opt/homebrew/bin") == true, "Whisper environment should include Homebrew ffmpeg path.")
         try expect(environment["PATH"]?.contains("/usr/bin:/bin") == true, "Whisper environment should preserve the existing PATH.")
+        try expect(environment["HOME"] == "/tmp/tare-home", "Whisper environment should preserve HOME for caches.")
+        try expect(environment["UNRELATED_API_TOKEN"] == nil, "Whisper environment must not forward unrelated secrets.")
+        try expect(environment["TARE_ALLOW_REMOTE_CODE"] == "1", "Explicit remote-code opt-in should survive the minimized environment.")
     }
 
     private static func testWhisperLanguageSelection() throws {
@@ -938,7 +1054,7 @@ enum TranscriberCoreSmokeTests {
         try expect(WhisperModelPreset.fastEnglish.id == "mlx-community/whisper-base.en-mlx", "Fast English model should use the base English local MLX preset.")
         try expect(!WhisperModelPreset.balancedEnglish.isMultilingual, "English-only preset should be marked as English-only.")
         try expect(WhisperModelPreset.all.prefix(3) == [.parakeetV3, .qwen3ASR6Bit, .voxtralMini8BitDense], "The recommended 16 GB model presets should be first in the catalog.")
-        try expect(WhisperModelPreset.normalizedIdentifier("") == WhisperModelPreset.fastMultilingual.id, "Empty model preference should resolve to the faster base preset.")
+        try expect(WhisperModelPreset.normalizedIdentifier("") == WhisperModelPreset.parakeetV3.id, "Empty model preference should resolve to the efficient Parakeet preset.")
         try expect(WhisperModelPreset.normalizedIdentifier("mlx-community/whisper-large-v3-turbo-4bit") == WhisperModelPreset.fastTurboMultilingual.id, "Old turbo 4-bit preference should resolve to the mlx-whisper compatible turbo preset.")
         try expect(WhisperModelPreset.normalizedIdentifier("mlx-community/whisper-small.en-mlx") == WhisperModelPreset.balancedEnglish.id, "Existing English preset should not be downgraded to the default model.")
         try expect(WhisperModelPreset.optimizedIdentifier(WhisperModelPreset.fastMultilingual.id, languageCode: "en") == WhisperModelPreset.fastEnglish.id, "English speed jobs should use the measured fast English preset.")

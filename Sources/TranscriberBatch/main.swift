@@ -21,7 +21,7 @@ enum TranscriberBatch {
         var useSourceOutputDirectory = false
         var createBatchFolder = true
         var attachCaptionedVideoToSource = true
-        var modelIdentifier = WhisperModelPreset.fastMultilingual.id
+        var modelIdentifier = WhisperModelPreset.parakeetV3.id
         var localeIdentifier = WhisperLanguagePreset.auto.id
         var chunkSeconds = 600
         var chunkWorkerCount = 1
@@ -118,7 +118,14 @@ enum TranscriberBatch {
             try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         }
 
-        let extractor = try FFmpegAudioExtractor()
+        let extractor: FFmpegAudioExtractor
+        if let existingExtractor = try? FFmpegAudioExtractor() {
+            extractor = existingExtractor
+        } else {
+            printLine("Preparing media tools")
+            let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+            extractor = try FFmpegAudioExtractor(ffmpegURL: ffmpegURL)
+        }
         let transcriber = try WhisperTranscriptionService()
         let exporter = TranscriptExporter()
         let transcriptLinker = TranscriptLinker()

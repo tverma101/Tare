@@ -114,8 +114,8 @@ final class TranscriptionStore: ObservableObject {
     @Published private(set) var freeLLMAPIKeyConfigured = false
     @Published private(set) var freeLLMAPIStatusMessage = "Optional: use the local FreeLLMAPI app for compact transcript names."
 
-    private let audioExtractor: FFmpegAudioExtractor?
-    private let whisperService: WhisperTranscriptionService?
+    private var audioExtractor: FFmpegAudioExtractor?
+    private var whisperService: WhisperTranscriptionService?
     private let exporter = TranscriptExporter()
     private let transcriptLinker = TranscriptLinker()
     private let captionedVideoExporter = CaptionedVideoExporter()
@@ -245,12 +245,12 @@ final class TranscriptionStore: ObservableObject {
                   !savedModel.isEmpty {
             let normalizedSavedModel = Self.normalizedModelIdentifier(savedModel)
             let selectedModelIdentifier = normalizedSavedModel == WhisperModelPreset.balancedMultilingual.id
-                ? WhisperModelPreset.fastMultilingual.id
+                ? WhisperModelPreset.parakeetV3.id
                 : normalizedSavedModel
             modelIdentifier = selectedModelIdentifier
             shouldRecoverUnavailableSavedModel = WhisperModelPreset.preset(for: selectedModelIdentifier)?.isLocal == true
         } else {
-            modelIdentifier = WhisperModelPreset.fastMultilingual.id
+            modelIdentifier = WhisperModelPreset.parakeetV3.id
             shouldSelectFirstLocalModel = true
         }
 
@@ -304,10 +304,8 @@ final class TranscriptionStore: ObservableObject {
 
         shouldAutoStart = environment["TARE_AUTOSTART"] == "1"
 
-        if audioExtractor == nil {
-            statusMessage = "ffmpeg backend missing"
-        } else if whisperService == nil,
-                  WhisperModelPreset.preset(for: modelIdentifier)?.isCloud != true {
+        if whisperService == nil,
+           WhisperModelPreset.preset(for: modelIdentifier)?.isCloud != true {
             statusMessage = "MLX Whisper backend missing"
         }
 
@@ -674,16 +672,16 @@ final class TranscriptionStore: ObservableObject {
 
     func startBatch() {
         guard canStart else { return }
-        guard audioExtractor != nil else {
-            statusMessage = "ffmpeg was not found"
-            return
-        }
         let languageCode = WhisperTranscriptionService.languageCode(from: localeIdentifier)
         let effectiveModelIdentifier = WhisperModelPreset.optimizedIdentifier(modelIdentifier, languageCode: languageCode)
         let usesCloudModel = WhisperModelPreset.isGeminiTranscribe(effectiveModelIdentifier)
 
+        if whisperService == nil {
+            whisperService = try? WhisperTranscriptionService()
+        }
+
         guard usesCloudModel || whisperService != nil else {
-            statusMessage = "Run script/setup_transcription_backend.sh"
+            statusMessage = "Open Models and download a local model to install the backend"
             return
         }
 
@@ -1240,6 +1238,12 @@ final class TranscriptionStore: ObservableObject {
         }
     }
 
+    func repairModel(_ preset: WhisperModelPreset) async {
+        await performModelOperation("Repairing \(preset.displayName)", preset: preset) { modelManager in
+            try await modelManager.download(modelIdentifier: preset.id)
+        }
+    }
+
     func installModel(_ preset: WhisperModelPreset) async {
         await performModelOperation("Installing \(preset.displayName)", preset: preset) { modelManager in
             try await modelManager.install(modelIdentifier: preset.id)
@@ -1343,6 +1347,24 @@ final class TranscriptionStore: ObservableObject {
             }
         } else {
             batchGeminiCredentials = nil
+        }
+
+        if audioExtractor == nil {
+            statusMessage = "Preparing media tools"
+            do {
+                let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+                audioExtractor = try FFmpegAudioExtractor(ffmpegURL: ffmpegURL)
+            } catch {
+                for id in jobIDs {
+                    updateJob(id) { job in
+                        job.status = .failed
+                        job.errorMessage = error.localizedDescription
+                        job.completedAt = Date()
+                    }
+                }
+                statusMessage = "Media tools are not ready"
+                return
+            }
         }
 
         let namingAPIKey = configuration.smartNamingEnabled ? await readFreeLLMAPIKey() : nil
