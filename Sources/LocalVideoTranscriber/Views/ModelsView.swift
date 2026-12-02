@@ -118,7 +118,7 @@ struct ModelsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("No supported local models found", systemImage: "cube.transparent")
                 .font(.headline)
-            Text("Choose a model below to download it and install its required backend on demand. If Python 3.10+ is missing, install it with brew install python@3.12 first.")
+            Text("Choose a model below to download it. Tare automatically prepares its private Python runtime and required backend; nothing else needs to be installed.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

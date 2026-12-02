@@ -80,7 +80,7 @@ def main() -> int:
     if sys.version_info < MINIMUM_PYTHON:
         print(
             "Tare's local backend requires Python 3.10 or newer. Install a current "
-            "Python with brew install python@3.12, then retry.",
+            "Python runtime; when launched through Tare this is downloaded automatically.",
             file=sys.stderr,
         )
         return 2

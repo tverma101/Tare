@@ -1,14 +1,8 @@
 # Troubleshooting
 
-## Python or backend missing
+## Backend setup did not finish
 
-Install Python 3.10+ and ffmpeg:
-
-```bash
-brew install python@3.12 ffmpeg
-```
-
-Then open Tare's Models tab and download or repair a model. The first download installs the backend profile needed by that model under `~/Library/Application Support/Tare/.venv`.
+Open Tare's Models tab and retry the download or repair. Tare automatically downloads its private pinned Python runtime, ffmpeg runtime, backend packages, and model weights; no Homebrew or manual Python installation is needed. The first download installs the backend profile needed by that model under `~/Library/Application Support/Tare/.venv`.
 
 If installation still fails, remove that `.venv` directory and retry so a partial virtual environment is not reused.
 
@@ -22,11 +16,10 @@ Canary-Qwen can be completely cached but still unusable on a 16 GB Mac because i
 
 Confirm these items:
 
-1. `ffmpeg` and `ffprobe` are installed.
-2. Python 3.10+ is installed.
-3. The selected model is usable in the Models tab.
-4. The model backend finished installing.
-5. The Mac is Apple Silicon; MLX local inference is not an Intel fallback.
+1. The first-run runtime download finished.
+2. The selected model is usable in the Models tab.
+3. The model backend finished installing.
+4. The Mac is Apple Silicon; MLX local inference is not an Intel fallback.
 
 ## Gemini fails or rate-limits
 

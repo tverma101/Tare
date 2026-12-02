@@ -114,7 +114,7 @@ final class TranscriptionStore: ObservableObject {
     @Published private(set) var freeLLMAPIKeyConfigured = false
     @Published private(set) var freeLLMAPIStatusMessage = "Optional: use the local FreeLLMAPI app for compact transcript names."
 
-    private let audioExtractor: FFmpegAudioExtractor?
+    private var audioExtractor: FFmpegAudioExtractor?
     private var whisperService: WhisperTranscriptionService?
     private let exporter = TranscriptExporter()
     private let transcriptLinker = TranscriptLinker()
@@ -304,10 +304,8 @@ final class TranscriptionStore: ObservableObject {
 
         shouldAutoStart = environment["TARE_AUTOSTART"] == "1"
 
-        if audioExtractor == nil {
-            statusMessage = "ffmpeg backend missing"
-        } else if whisperService == nil,
-                  WhisperModelPreset.preset(for: modelIdentifier)?.isCloud != true {
+        if whisperService == nil,
+           WhisperModelPreset.preset(for: modelIdentifier)?.isCloud != true {
             statusMessage = "MLX Whisper backend missing"
         }
 
@@ -674,10 +672,6 @@ final class TranscriptionStore: ObservableObject {
 
     func startBatch() {
         guard canStart else { return }
-        guard audioExtractor != nil else {
-            statusMessage = "ffmpeg was not found"
-            return
-        }
         let languageCode = WhisperTranscriptionService.languageCode(from: localeIdentifier)
         let effectiveModelIdentifier = WhisperModelPreset.optimizedIdentifier(modelIdentifier, languageCode: languageCode)
         let usesCloudModel = WhisperModelPreset.isGeminiTranscribe(effectiveModelIdentifier)
@@ -1353,6 +1347,24 @@ final class TranscriptionStore: ObservableObject {
             }
         } else {
             batchGeminiCredentials = nil
+        }
+
+        if audioExtractor == nil {
+            statusMessage = "Preparing media tools"
+            do {
+                let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+                audioExtractor = try FFmpegAudioExtractor(ffmpegURL: ffmpegURL)
+            } catch {
+                for id in jobIDs {
+                    updateJob(id) { job in
+                        job.status = .failed
+                        job.errorMessage = error.localizedDescription
+                        job.completedAt = Date()
+                    }
+                }
+                statusMessage = "Media tools are not ready"
+                return
+            }
         }
 
         let namingAPIKey = configuration.smartNamingEnabled ? await readFreeLLMAPIKey() : nil

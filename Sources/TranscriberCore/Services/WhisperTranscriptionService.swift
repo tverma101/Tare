@@ -258,7 +258,17 @@ public final class WhisperTranscriptionService {
     public static func transcriptionEnvironment(
         processEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: String] {
-        let fallbackPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        let applicationSupportURL: URL
+        if let runtimeRoot = processEnvironment["TARE_RUNTIME_ROOT"], !runtimeRoot.isEmpty {
+            applicationSupportURL = URL(fileURLWithPath: runtimeRoot, isDirectory: true)
+        } else {
+            applicationSupportURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        }
+        let managedFFmpegBin = applicationSupportURL
+            .appendingPathComponent("Tare/runtime/ffmpeg/bin")
+            .path
+        let fallbackPath = "\(managedFFmpegBin):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         var environment = [
             "PYTHONUNBUFFERED": "1",
             "PYTHONDONTWRITEBYTECODE": "1",

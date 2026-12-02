@@ -5,6 +5,7 @@ import gc
 import json
 import math
 import os
+import re
 import subprocess
 import shutil
 import sys
@@ -582,21 +583,21 @@ def payload_from_segments(segments, language):
 
 
 def media_duration(path):
-    ffprobe = shutil.which("ffprobe") or "/opt/homebrew/bin/ffprobe"
-    if not os.path.exists(ffprobe):
+    ffmpeg = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+    if not os.path.exists(ffmpeg) and shutil.which("ffmpeg") is None:
         return 0.0
 
-    output = subprocess.check_output(
-        [
-            ffprobe,
-            "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
-            path,
-        ],
+    result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-nostdin", "-i", str(path), "-f", "null", "-"],
+        capture_output=True,
         text=True,
+        check=False,
     )
-    return max(0.0, float(output.strip() or "0"))
+    match = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr)
+    if not match:
+        return 0.0
+    hours, minutes, seconds = (float(part) for part in match.groups())
+    return max(0.0, hours * 3600 + minutes * 60 + seconds)
 
 
 def extract_chunk(source, destination, start, duration):
@@ -649,7 +650,7 @@ def ensure_ffmpeg_on_path() -> None:
             os.environ["PATH"] = directory if not existing_path else f"{directory}:{existing_path}"
             return
 
-    print("ffmpeg was not found. Install it with Homebrew or add it to PATH.", file=sys.stderr)
+    print("ffmpeg was not found. Start transcription through Tare so it can prepare its private ffmpeg runtime, or add ffmpeg to PATH.", file=sys.stderr)
 
 
 def default_chunk_seconds() -> int:

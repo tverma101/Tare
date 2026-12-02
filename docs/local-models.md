@@ -3,10 +3,11 @@
 Tare separates three things that older builds mixed together:
 
 1. the small macOS app and Python adapter scripts;
-2. the Python backend packages needed by a selected model family;
-3. model weights in the user's Hugging Face cache.
+2. pinned private Python and ffmpeg runtimes under `~/Library/Application Support/Tare/runtime`;
+3. the Python backend packages needed by a selected model family;
+4. model weights in the user's Hugging Face cache.
 
-Release artifacts contain only the first item. Backend packages install under `~/Library/Application Support/Tare/.venv` the first time a user downloads or repairs a model that needs them. Model weights stay in the Hugging Face cache and can be removed from the Models tab.
+Release artifacts contain only the first item. Users do not install Homebrew, Python, or ffmpeg. On first use Tare downloads the pinned runtimes automatically, verifies their SHA-256 checksums, and keeps them outside the app. Backend packages install under `~/Library/Application Support/Tare/.venv` the first time a user downloads or repairs a model that needs them. Model weights stay in the Hugging Face cache and can be removed from the Models tab.
 
 ## Recommended first install
 
@@ -16,7 +17,7 @@ Parakeet v3 (`mlx-community/parakeet-tdt-0.6b-v3`) is the default because it is 
 
 | Profile | Used for | Notes |
 | --- | --- | --- |
-| `core` | shared cache/runtime support | Always installed first; small shared base. |
+| `core` | shared cache/runtime support | Always installed first; shared MLX/cache base. |
 | `parakeet` | Parakeet v3 | Recommended default; about 295 MB including the shared core in validation. |
 | `whisper` | MLX Whisper models | About 536 MB including the shared core because word timestamps need Numba/SciPy; the unused PyTorch dependency is deliberately omitted. |
 | `mlx-audio` | Qwen3-ASR, Cohere, realtime Voxtral, Voxtral Small | Installed from the pinned upstream `mlx-audio` commit. |

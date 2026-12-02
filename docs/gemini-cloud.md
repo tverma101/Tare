@@ -1,6 +1,6 @@
 # Gemini cloud transcription
 
-Gemini 3.5 Transcribe is a separate cloud provider path. It is not part of the local Hugging Face model catalog and does not require the local MLX backend. It does require `ffmpeg` and `ffprobe` for duration measurement and safe audio chunk preparation.
+Gemini 3.5 Transcribe is a separate cloud provider path. It is not part of the local Hugging Face model catalog and does not require the local MLX backend. Tare automatically provisions its private ffmpeg runtime for duration measurement and safe audio chunk preparation.
 
 ## API keys
 

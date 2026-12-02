@@ -17,12 +17,7 @@ Requirements:
 
 - macOS 14 or newer.
 - Apple Silicon for local MLX transcription. Intel Macs can use the cloud path, subject to provider support.
-- Python 3.10 or newer for local transcription. Python 3.12 is recommended.
-- `ffmpeg` and `ffprobe`, normally installed with Homebrew.
-
-```bash
-brew install python@3.12 ffmpeg
-```
+- An internet connection for the first backend/model setup. Tare downloads its own pinned Python and ffmpeg runtimes automatically; users do not need Homebrew, Python, or ffmpeg preinstalled.
 
 Install the release DMG when one is available, or build locally:
 

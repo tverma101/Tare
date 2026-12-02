@@ -20,6 +20,16 @@ enum TranscriberCoreSmokeTests {
             return
         }
 
+        if CommandLine.arguments.contains("--runtime-bootstrap") {
+            try await testRuntimeBootstrapDownloads()
+            return
+        }
+
+        if CommandLine.arguments.contains("--zero-setup-transcription") {
+            try await testZeroSetupTranscription()
+            return
+        }
+
         if CommandLine.arguments.contains("--exports-only") {
             try await testExportsTextSRTVTTAndJSON()
             try await testExportsTimestampedTranscriptWhenRequested()
@@ -77,6 +87,73 @@ enum TranscriberCoreSmokeTests {
         try testSupportedMediaRecognizesDefaultPlayerFormats()
         try testPreferredMacCompatibleURLsChooseQuickTimeFriendlyVariant()
         print("TranscriberCoreSmokeTests passed")
+    }
+
+    private static func testRuntimeBootstrapDownloads() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        setenv("TARE_USE_SYSTEM_FFMPEG", "0", 1)
+        setenv("TARE_USE_SYSTEM_PYTHON", "0", 1)
+        setenv("TARE_RUNTIME_ROOT", temporaryDirectory.appendingPathComponent("runtime-root").path, 1)
+        setenv("TARE_BACKEND_VENV", temporaryDirectory.appendingPathComponent("backend-venv").path, 1)
+
+        let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+        let ffmpegVersion = try await ProcessRunner().run(
+            executableURL: ffmpegURL,
+            arguments: ["-version"],
+            environment: WhisperTranscriptionService.transcriptionEnvironment(),
+            forwardOutput: false,
+            inheritEnvironment: false
+        )
+        try expect(ffmpegVersion.stdout.contains("ffmpeg version"), "Managed ffmpeg should report its version.")
+        try expect(FileManager.default.fileExists(atPath: ffmpegURL.deletingLastPathComponent().appendingPathComponent("FFMPEG-LICENSE.txt").path), "Managed ffmpeg should keep its license notice beside the executable.")
+
+        let backend = try BackendEnvironmentService()
+        let status = try await backend.install(profile: "core")
+        try expect(status.isInstalled, "Managed Python should install the core backend.")
+        try expect(status.pythonPath?.contains(temporaryDirectory.path) == true, "Core backend should use the test virtual environment.")
+        print("Runtime bootstrap smoke test passed")
+    }
+
+    private static func testZeroSetupTranscription() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        setenv("TARE_USE_SYSTEM_FFMPEG", "0", 1)
+        setenv("TARE_USE_SYSTEM_PYTHON", "0", 1)
+        setenv("TARE_RUNTIME_ROOT", temporaryDirectory.appendingPathComponent("runtime-root").path, 1)
+        setenv("TARE_BACKEND_VENV", temporaryDirectory.appendingPathComponent("backend-venv").path, 1)
+
+        let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+        let backendStatus = try await BackendEnvironmentService().install(profile: "whisper")
+        try expect(backendStatus.isInstalled, "Whisper backend should install into the isolated test environment.")
+
+        let sourceURL = temporaryDirectory.appendingPathComponent("zero-setup.aiff")
+        _ = try await ProcessRunner().run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/say"),
+            arguments: [
+                "-o", sourceURL.path,
+                "This is a zero setup transcription test."
+            ],
+            forwardOutput: false,
+            inheritEnvironment: false
+        )
+
+        let extractor = try FFmpegAudioExtractor(ffmpegURL: ffmpegURL)
+        let audioURL = try await extractor.extractAudio(from: sourceURL)
+        let duration = try await extractor.duration(of: audioURL)
+        try expect(duration > 0.5, "Managed ffmpeg should measure generated speech duration.")
+
+        let transcriber = try WhisperTranscriptionService()
+        let transcript = try await transcriber.transcribe(
+            audioURL: audioURL,
+            sourceName: sourceURL.lastPathComponent,
+            localeIdentifier: "en_US",
+            modelIdentifier: WhisperModelPreset.fastestMultilingual.id
+        )
+        try expect(!transcript.fullText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Zero-setup transcription should produce text.")
+        print("Zero setup transcription smoke test passed: \(transcript.fullText)")
     }
 
     private static func testExportsTextSRTVTTAndJSON() async throws {
