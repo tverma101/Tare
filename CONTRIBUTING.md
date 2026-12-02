@@ -15,10 +15,7 @@ Install only the backend profile you are changing: `whisper`, `parakeet`, `mlx-a
 ## Before opening a pull request
 
 ```bash
-bash -n script/*.sh
-python3 -m py_compile script/*.py
-swift build
-swift run TranscriberCoreSmokeTests
+./script/validate.sh
 ./script/package_release.sh --dmg
 ```
 
@@ -27,3 +24,5 @@ Keep changes focused and follow the existing Swift, shell, and Python style. Upd
 ## Security-sensitive changes
 
 Changes touching API keys, process environments, remote downloads, `trust_remote_code`, packaging, file overwrite/delete behavior, or shell command construction need explicit scrutiny. Never weaken secret isolation or ship model weights/runtime environments in release artifacts without discussion.
+
+A ready-to-copy GitHub Actions workflow is kept at `docs/github-actions-ci.yml`. Repository maintainers can move it to `.github/workflows/ci.yml` when enabling CI.

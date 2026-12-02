@@ -22,16 +22,8 @@ jobs:
       - name: Install ffmpeg
         run: brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
 
-      - name: Validate shell and Python helpers
-        run: |
-          bash -n script/*.sh
-          python3 -m py_compile script/*.py
-
-      - name: Build Swift targets
-        run: swift build
-
-      - name: Run smoke tests
-        run: swift run TranscriberCoreSmokeTests
+      - name: Validate helpers, Swift targets, and smoke tests
+        run: ./script/validate.sh
 
       - name: Validate release packaging
         run: ./script/package_release.sh --dmg
