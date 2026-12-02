@@ -593,6 +593,7 @@ def extract_chunk(source, destination, start, duration):
     subprocess.run(
         [
             ffmpeg,
+            "-nostdin",
             "-hide_banner",
             "-loglevel", "error",
             "-y",
@@ -605,6 +606,7 @@ def extract_chunk(source, destination, start, duration):
             "-c:a", "pcm_s16le",
             str(destination),
         ],
+        stdin=subprocess.DEVNULL,
         check=True,
     )
 

@@ -663,6 +663,156 @@ final class TranscriptionStore: ObservableObject {
         resolveLinkedTranscripts(for: newJobs.map(\.id), addedCount: addedCount, pendingMessage: addMessage)
     }
 
+    // MARK: Combined transcripts
+
+    /// Groups files so the batch transcribes them together into one transcript.
+    ///
+    /// New files join the end of the queue; files already queued keep their
+    /// place, because queue order is what decides their order inside the
+    /// combined transcript.
+    func groupFiles(_ urls: [URL], onto anchorJobID: TranscriptionJob.ID) {
+        guard !urls.isEmpty else { return }
+        guard let anchor = jobs.first(where: { $0.id == anchorJobID }) else { return }
+        guard !anchor.status.isTerminal else {
+            statusMessage = "\(anchor.displayName) is already transcribed — group files before running them"
+            return
+        }
+
+        // Set synchronously, so the window-wide drop handler that also sees this
+        // release can stand down instead of queueing the same files again.
+        pendingGroupedDropAt = Date()
+
+        let groupID = anchor.groupID ?? UUID()
+        if anchor.groupID == nil {
+            updateJob(anchorJobID) { $0.groupID = groupID }
+        }
+
+        var joinedCount = 0
+        var addedCount = 0
+        var droppedAnchorItself = false
+
+        for url in SupportedMedia.preferredMacCompatibleURLs(from: urls) {
+            if let existing = jobs.first(where: { $0.sourceURL.standardizedFileURL == url.standardizedFileURL }) {
+                // Dragging one queued file onto another groups the two records
+                // instead of queueing the same recording twice.
+                if existing.id == anchorJobID {
+                    droppedAnchorItself = true
+                    continue
+                }
+                guard existing.groupID != groupID,
+                      !existing.status.isTerminal else { continue }
+                updateJob(existing.id) { $0.groupID = groupID }
+                joinedCount += 1
+                continue
+            }
+
+            let job = TranscriptionJob(sourceURL: url, groupID: groupID)
+            jobs.append(job)
+            addedCount += 1
+            if selectedJobID == nil { selectedJobID = job.id }
+        }
+
+        pruneSingularGroups()
+
+        let remainingTotal = groupMemberJobs(groupID).count
+        guard addedCount > 0 || joinedCount > 0 else {
+            if droppedAnchorItself, remainingTotal <= 1 {
+                statusMessage = "\(anchor.displayName) is already in the queue"
+            } else {
+                let candidates = SupportedMedia.preferredMacCompatibleURLs(from: urls)
+                statusMessage = candidates.isEmpty
+                    ? "No supported audio or video in that drop"
+                    : "Those files are already in this group"
+            }
+            return
+        }
+
+        var notes: [String] = []
+        if addedCount > 0 { notes.append("\(addedCount) file\(addedCount == 1 ? "" : "s") added") }
+        if joinedCount > 0 { notes.append("\(joinedCount) grouped") }
+        notes.append("\(remainingTotal) files will be 1 transcript")
+        statusMessage = notes.joined(separator: "; ")
+    }
+
+    /// When a drop released over a queued row, which owns that drop.
+    ///
+    /// Both the row and the window can see one release, and only one of them
+    /// should act on it. The flag marks the row's claim; the window stands down
+    /// for a moment rather than risk ignoring a later, unrelated drop.
+    private var pendingGroupedDropAt: Date?
+
+    /// Takes a file out of its group, so it is transcribed on its own again.
+    func ungroupJob(_ id: TranscriptionJob.ID) {
+        guard let job = jobs.first(where: { $0.id == id }), job.groupID != nil else { return }
+        updateJob(id) { $0.groupID = nil }
+        pruneSingularGroups()
+        statusMessage = "\(job.displayName) will be transcribed on its own"
+    }
+
+    /// The files sharing a group, in queue order.
+    func groupMemberJobs(_ groupID: UUID) -> [TranscriptionJob] {
+        jobs.filter { $0.groupID == groupID }
+    }
+
+    /// Where a grouped file sits inside its combined transcript: which part it
+    /// is, and how many parts there are. Nil for files transcribed alone.
+    func groupInfo(for job: TranscriptionJob) -> (position: Int, total: Int)? {
+        guard let groupID = job.groupID else { return nil }
+        let members = groupMemberJobs(groupID)
+        guard members.count > 1,
+              let position = members.firstIndex(where: { $0.id == job.id }).map({ $0 + 1 }) else {
+            return nil
+        }
+        return (position, members.count)
+    }
+
+    /// A group with a single file left is just a file; the group identifier is
+    /// dropped so no UI claims a combination that no longer exists.
+    private func pruneSingularGroups() {
+        var counts: [UUID: Int] = [:]
+        for job in jobs where job.groupID != nil {
+            counts[job.groupID!, default: 0] += 1
+        }
+        for index in jobs.indices {
+            guard let groupID = jobs[index].groupID else { continue }
+            if (counts[groupID] ?? 0) < 2 {
+                jobs[index].groupID = nil
+            }
+        }
+    }
+
+    /// The groups of two or more files that will each become one transcript.
+    private var combinedGroups: [[TranscriptionJob]] {
+        var groups: [UUID: [TranscriptionJob]] = [:]
+        for job in jobs where job.groupID != nil {
+            groups[job.groupID!, default: []].append(job)
+        }
+        return groups.values.filter { $0.count > 1 }
+    }
+
+    var combinedGroupCount: Int {
+        combinedGroups.count
+    }
+
+    var combinedFileCount: Int {
+        combinedGroups.reduce(0) { $0 + $1.count }
+    }
+
+    /// "3 files combine into 1 transcript", so the setup pane can say what a
+    /// group will do before Start is pressed.
+    var combineSummary: String? {
+        let groupCount = combinedGroupCount
+        guard groupCount > 0 else { return nil }
+        let transcripts = groupCount == 1 ? "1 transcript" : "\(groupCount) transcripts"
+        return "\(combinedFileCount) files combine into \(transcripts)"
+    }
+
+    /// What a finished batch produced in addition to its files, so the result
+    /// bar can say "2 files transcribed · 1 combined transcript".
+    var combinedTranscriptsSummary: String? {
+        combinedTranscriptNotice(batchJobs: jobs)
+    }
+
     /// Discovers existing transcript links off the main actor.
     ///
     /// The lookup reads and decodes JSON beside each source, so doing it inline
@@ -716,6 +866,14 @@ final class TranscriptionStore: ObservableObject {
             return false
         }
 
+        // A release over a queued row belongs to that row, which groups the
+        // dropped files with it. Queueing them here as well would both
+        // duplicate them and lose the grouping.
+        if let pending = pendingGroupedDropAt, Date().timeIntervalSince(pending) < 0.5 {
+            pendingGroupedDropAt = nil
+            return false
+        }
+
         let group = DispatchGroup()
         // A reference box rather than a captured `var`, which is a Swift 6
         // concurrency error and is published safely by the group's own edge.
@@ -723,17 +881,8 @@ final class TranscriptionStore: ObservableObject {
 
         for provider in fileProviders {
             group.enter()
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            Self.loadFileURL(from: provider) { url in
                 defer { group.leave() }
-
-                let url: URL?
-                if let itemURL = item as? URL {
-                    url = itemURL
-                } else if let data = item as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else {
-                    url = nil
-                }
 
                 guard let url else { return }
                 collected.append(url)
@@ -745,11 +894,29 @@ final class TranscriptionStore: ObservableObject {
             // method directly from a non-isolated block.
             let dropped = collected.urls
             Task { @MainActor in
-                self?.addFiles(dropped)
+                guard let self else { return }
+                self.addFiles(dropped)
             }
         }
 
         return true
+    }
+
+    /// Loads one file URL out of a drag item, with or without security scope,
+    /// since drags started inside this app hand over a plain URL while drags
+    /// from Finder hand over data.
+    private static func loadFileURL(from provider: NSItemProvider, completion: @escaping (URL?) -> Void) {
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let url: URL?
+            if let itemURL = item as? URL {
+                url = itemURL
+            } else if let data = item as? Data {
+                url = URL(dataRepresentation: data, relativeTo: nil)
+            } else {
+                url = nil
+            }
+            completion(url)
+        }
     }
 
     func scanForMKVs(autoProcess: Bool = false) async {
@@ -806,6 +973,7 @@ final class TranscriptionStore: ObservableObject {
     func removeJob(_ id: TranscriptionJob.ID) {
         let previousIndex = jobs.firstIndex { $0.id == id }
         jobs.removeAll { $0.id == id }
+        pruneSingularGroups()
 
         guard selectedJobID == id else { return }
         // Keep the selection where it was in the list rather than jumping to the
@@ -820,6 +988,7 @@ final class TranscriptionStore: ObservableObject {
     func clearCompleted() {
         let previousIndex = selectedJobID.flatMap { id in jobs.firstIndex { $0.id == id } }
         jobs.removeAll { $0.status == .completed }
+        pruneSingularGroups()
 
         guard let selectedJobID else { return }
         if jobs.contains(where: { $0.id == selectedJobID }) { return }
@@ -839,24 +1008,46 @@ final class TranscriptionStore: ObservableObject {
     ///
     /// A running batch already snapshotted its work list, so the job cannot
     /// join the batch in flight. Say so rather than leaving it looking stalled.
+    ///
+    /// A combined transcript is written for the whole group or nothing, so
+    /// requeuing one part of a group brings the rest of that group back too.
     func requeue(_ id: TranscriptionJob.ID) {
         guard let job = jobs.first(where: { $0.id == id }) else { return }
         guard job.status == .failed || job.status == .cancelled else { return }
 
-        updateJob(id) { job in
-            job.status = .queued
-            job.progress = 0
-            job.chunkProgress = nil
-            job.errorMessage = nil
-            job.outputURLs = []
-            job.transcript = nil
-            job.startedAt = nil
-            job.completedAt = nil
+        var ids = [id]
+        if let groupID = job.groupID {
+            ids.append(
+                contentsOf: groupMemberJobs(groupID)
+                    .filter { $0.id != id && !$0.status.isTerminal }
+                    .map(\.id)
+            )
         }
 
+        for memberID in ids {
+            guard let member = jobs.first(where: { $0.id == memberID }),
+                  member.status == .failed || member.status == .cancelled else { continue }
+
+            updateJob(memberID) { job in
+                job.status = .queued
+                job.progress = 0
+                job.chunkProgress = nil
+                job.errorMessage = nil
+                job.outputURLs = []
+                job.transcript = nil
+                job.startedAt = nil
+                job.completedAt = nil
+            }
+        }
+
+        let restoredCount = ids.count
+        let others = restoredCount - 1
+        let name = others > 0
+            ? "\(job.displayName) and \(others) other file\(others == 1 ? "" : "s")"
+            : job.displayName
         statusMessage = isRunning
-            ? "\(job.displayName) requeued — it will run when you press Start again"
-            : "\(job.displayName) requeued — press Start to run"
+            ? "\(name) requeued — it will run when you press Start again"
+            : "\(name) requeued — press Start to run"
     }
 
     func revealOutputDirectory() {
@@ -1716,11 +1907,19 @@ final class TranscriptionStore: ObservableObject {
                 // Count only what this batch ran, so a queue that already held
                 // failures does not get reported as this run's outcome.
                 let ran = jobs.filter { batchJobIDs.contains($0.id) }
+                var notices: [String] = []
+                if let credentialNotice = geminiCredentialFailureMessage, !credentialNotice.isEmpty {
+                    notices.append(credentialNotice)
+                }
+                if ran.contains(where: { $0.status == .completed }),
+                   let combined = combinedTranscriptNotice(batchJobs: ran) {
+                    notices.append(combined)
+                }
                 batchOutcome = .finished(
                     completed: ran.filter { $0.status == .completed }.count,
                     failed: ran.filter { $0.status == .failed }.count,
                     cancelled: ran.filter { $0.status == .cancelled }.count,
-                    notice: geminiCredentialFailureMessage
+                    notice: notices.isEmpty ? nil : notices.joined(separator: " · ")
                 )
             }
             batchJobIDs = []
@@ -1761,190 +1960,41 @@ final class TranscriptionStore: ObservableObject {
 
         let namingAPIKey = configuration.smartNamingEnabled ? await readFreeLLMAPIKey() : nil
 
+        // Files the user grouped together become one transcript, so the batch
+        // works in units instead of one file at a time. Queue order still
+        // decides the order of everything, including the parts of a group.
+        let units = batchUnits(for: jobIDs)
+        let positionsByJobID = Dictionary(uniqueKeysWithValues: jobIDs.enumerated().map { ($1, $0 + 1) })
 
-        for (index, id) in jobIDs.enumerated() {
+        for unit in units {
             if Task.isCancelled {
                 markQueuedJobsCancelled(in: jobIDs)
                 return
             }
 
             do {
-                updateJob(id) { job in
-                    job.status = .extractingAudio
-                    job.progress = 0.08
-                    job.chunkProgress = nil
-                    job.errorMessage = nil
-                    job.outputURLs = []
-                    job.transcript = nil
-                    job.startedAt = Date()
-                    job.completedAt = nil
-                }
-
-                guard let sourceURL = jobs.first(where: { $0.id == id })?.sourceURL else {
-                    continue
-                }
-
-                let jobName = sourceURL.deletingPathExtension().lastPathComponent
-                activeJobID = id
-                geminiCredentialFailureMessage = nil
-                statusMessage = "[\(index + 1) of \(jobIDs.count)] \(jobName) — Extracting audio"
-
-                guard let audioExtractor else {
-                    throw WhisperTranscriptionError.pythonMissing
-                }
-
-                let audioLevel = try await audioExtractor.measureAudioLevel(of: sourceURL)
-
-                if audioLevel.isEffectivelySilent {
-                    let transcript = Self.silentTranscript(
-                        sourceURL: sourceURL,
-                        localeIdentifier: configuration.localeIdentifier,
-                        audioLevel: audioLevel
-                    )
-
-                    updateJob(id) { job in
-                        job.status = .exporting
-                        job.progress = 0.9
-                        job.transcript = transcript
-                    }
-
-                    let outputURLs = try await exportOutputs(
-                        transcript,
-                        sourceURL: sourceURL,
+                switch unit {
+                case .single(let jobID):
+                    try await runSingleJobUnit(
+                        jobID,
+                        position: positionsByJobID[jobID] ?? 1,
+                        total: jobIDs.count,
                         configuration: configuration,
+                        batchGeminiCredentials: batchGeminiCredentials,
                         namingAPIKey: namingAPIKey
                     )
-
-                    updateJob(id) { job in
-                        job.status = .completed
-                        job.progress = 1
-                        job.outputURLs = outputURLs
-                        job.errorMessage = nil
-                        job.completedAt = Date()
-                    }
-                    continue
-                }
-
-                let usesGemini = WhisperModelPreset.isGeminiTranscribe(configuration.modelIdentifier)
-                let audioURL = try await audioExtractor.extractAudio(
-                    from: sourceURL,
-                    preserveSourceQuality: usesGemini
-                )
-                defer { try? FileManager.default.removeItem(at: audioURL) }
-
-                try Task.checkCancellation()
-
-                updateJob(id) { job in
-                    job.status = .transcribing
-                    job.progress = 0.2
-                    job.chunkProgress = nil
-                }
-
-                let transcript: Transcript
-                if WhisperModelPreset.isGeminiTranscribe(configuration.modelIdentifier) {
-                    let credentials = batchGeminiCredentials ?? []
-                    guard !credentials.isEmpty else {
-                        throw GeminiTranscriptionError.apiKeysMissing
-                    }
-                    transcript = try await geminiTranscriptionService.transcribe(
-                        audioURL: audioURL,
-                        sourceName: sourceURL.lastPathComponent,
-                        localeIdentifier: configuration.localeIdentifier,
-                        credentials: credentials,
-                        options: configuration.geminiOptions,
-                        audioExtractor: audioExtractor,
-                        progress: { [weak self] progress in
-                            Task { @MainActor [weak self] in
-                                guard let self else { return }
-                                if let failure = progress.credentialFailure {
-                                    self.geminiCredentialFailureMessage =
-                                        "\(failure.label) failed: \(failure.reason)"
-                                }
-                                self.statusMessage = progress.phase
-                                self.updateJob(id) { job in
-                                    let fraction = Double(progress.completedChunks) / Double(max(progress.totalChunks, 1))
-                                    job.progress = min(0.86, 0.2 + fraction * 0.66)
-                                    job.chunkProgress = ChunkProgress(
-                                        completed: progress.completedChunks,
-                                        total: progress.totalChunks
-                                    )
-                                }
-                            }
-                        },
-                        onCredentialUsed: { [weak self] id in
-                            Task { @MainActor [weak self] in
-                                self?.recordGeminiCredentialUse(id)
-                            }
-                        }
+                case .combined(_, let memberIDs):
+                    try await runCombinedJobUnit(
+                        memberIDs,
+                        positionsByJobID: positionsByJobID,
+                        total: jobIDs.count,
+                        configuration: configuration,
+                        batchGeminiCredentials: batchGeminiCredentials,
+                        namingAPIKey: namingAPIKey
                     )
-                } else {
-                    guard let whisperService else {
-                        throw WhisperTranscriptionError.pythonMissing
-                    }
-                    statusMessage = "[\(index + 1) of \(jobIDs.count)] \(jobName) — Transcribing"
-                    transcript = try await whisperService.transcribe(
-                        audioURL: audioURL,
-                        sourceName: sourceURL.lastPathComponent,
-                        localeIdentifier: configuration.localeIdentifier,
-                        modelIdentifier: configuration.modelIdentifier,
-                        chunkSeconds: configuration.chunkSeconds,
-                        chunkWorkerCount: configuration.chunkWorkerCount,
-                        wordTimestamps: configuration.requiresWordTimestamps,
-                        progress: { [weak self] update in
-                            Task { @MainActor [weak self] in
-                                guard let self else { return }
-                                self.statusMessage = "[\(index + 1) of \(jobIDs.count)] \(jobName) — \(update.phase)"
-                                guard update.totalChunks > 0 else { return }
-                                self.updateJob(id) { job in
-                                    job.progress = min(0.86, 0.2 + update.fraction * 0.66)
-                                    job.chunkProgress = ChunkProgress(
-                                        completed: update.completedChunks,
-                                        total: update.totalChunks
-                                    )
-                                }
-                            }
-                        }
-                    )
-                }
-
-                try Task.checkCancellation()
-
-                let finalTranscript = Transcript(
-                    sourceName: sourceURL.lastPathComponent,
-                    createdAt: transcript.createdAt,
-                    localeIdentifier: transcript.localeIdentifier,
-                    fullText: transcript.fullText,
-                    segments: transcript.segments
-                )
-
-                updateJob(id) { job in
-                    job.status = .exporting
-                    job.progress = 0.9
-                    job.transcript = finalTranscript
-                }
-
-                let outputURLs = try await exportOutputs(
-                    finalTranscript,
-                    sourceURL: sourceURL,
-                    configuration: configuration,
-                    namingAPIKey: namingAPIKey
-                )
-
-                updateJob(id) { job in
-                    job.status = .completed
-                    job.progress = 1
-                    job.chunkProgress = nil
-                    job.outputURLs = outputURLs
-                    job.errorMessage = nil
-                    job.completedAt = Date()
                 }
             } catch is CancellationError {
-                updateJob(id) { job in
-                    job.status = .cancelled
-                    job.chunkProgress = nil
-                    job.errorMessage = "Cancelled"
-                    job.completedAt = Date()
-                }
+                cancelJobs(unit.jobIDs)
                 markQueuedJobsCancelled(in: jobIDs)
                 return
             } catch {
@@ -1952,23 +2002,423 @@ final class TranscriptionStore: ObservableObject {
                 // than a CancellationError, so a user-initiated cancel would
                 // otherwise be reported as a failure with a raw exit code.
                 guard !Task.isCancelled else {
-                    updateJob(id) { job in
-                        job.status = .cancelled
-                        job.chunkProgress = nil
-                        job.errorMessage = "Cancelled"
-                        job.completedAt = Date()
-                    }
+                    cancelJobs(unit.jobIDs)
                     markQueuedJobsCancelled(in: jobIDs)
                     return
                 }
-                updateJob(id) { job in
+                let message = GeminiTranscriptionService.redactingCredentialsInProviderText(error.localizedDescription)
+                for id in unit.jobIDs {
+                    updateJob(id) { job in
+                        job.status = .failed
+                        job.chunkProgress = nil
+                        job.errorMessage = message
+                        job.completedAt = Date()
+                    }
+                }
+            }
+        }
+    }
+
+    /// One unit of batch work: a file transcribed on its own, or a group of
+    /// files that becomes a single combined transcript.
+    private enum BatchUnit {
+        case single(jobID: TranscriptionJob.ID)
+        case combined(groupID: UUID, jobIDs: [TranscriptionJob.ID])
+
+        var jobIDs: [TranscriptionJob.ID] {
+            switch self {
+            case .single(let jobID): return [jobID]
+            case .combined(_, let jobIDs): return jobIDs
+            }
+        }
+    }
+
+    /// Splits the batch's work list into units, preserving queue order.
+    ///
+    /// A group that lost members until only one file remained is just a file
+    /// again, and runs as one.
+    private func batchUnits(for jobIDs: [TranscriptionJob.ID]) -> [BatchUnit] {
+        var units: [BatchUnit] = []
+        var seenGroupIDs = Set<UUID>()
+
+        for id in jobIDs {
+            guard let job = jobs.first(where: { $0.id == id }) else { continue }
+
+            if let groupID = job.groupID {
+                guard !seenGroupIDs.contains(groupID) else { continue }
+                seenGroupIDs.insert(groupID)
+
+                let memberIDs = jobIDs.filter { memberID in
+                    jobs.first(where: { $0.id == memberID })?.groupID == groupID
+                }
+                guard memberIDs.count > 1 else {
+                    units.append(.single(jobID: id))
+                    continue
+                }
+                units.append(.combined(groupID: groupID, jobIDs: memberIDs))
+            } else {
+                units.append(.single(jobID: id))
+            }
+        }
+
+        return units
+    }
+
+    private func cancelJobs(_ ids: [TranscriptionJob.ID]) {
+        for id in ids {
+            updateJob(id) { job in
+                job.status = .cancelled
+                job.chunkProgress = nil
+                job.errorMessage = "Cancelled"
+                job.completedAt = Date()
+            }
+        }
+    }
+
+    /// The groups of two or more files whose every member finished, each of
+    /// which therefore has one transcript behind it.
+    private func finishedCombinedGroups(in jobs: [TranscriptionJob]) -> [[TranscriptionJob]] {
+        var groups: [UUID: [TranscriptionJob]] = [:]
+        for job in jobs where job.groupID != nil {
+            groups[job.groupID!, default: []].append(job)
+        }
+        return groups.values.filter { members in
+            members.count > 1
+                && !members.contains { $0.status == .failed || $0.status == .cancelled }
+        }
+    }
+
+    /// "1 combined transcript" for transcripts that were written as one, nil
+    /// when there are none.
+    private func combinedTranscriptNotice(batchJobs: [TranscriptionJob]) -> String? {
+        let finished = finishedCombinedGroups(in: batchJobs)
+        guard !finished.isEmpty else { return nil }
+        return finished.count == 1 ? "1 combined transcript" : "\(finished.count) combined transcripts"
+    }
+
+    /// What one file contributed to the unit it belongs to.
+    private enum JobRunOutcome {
+        /// The file is no longer in the queue; nothing was done for it.
+        case skipped
+        /// The file finished on its own — a silent source that already exported
+        /// its note — and needs no further work.
+        case finishedStandalone
+        case transcribed(Transcript)
+    }
+
+    /// Transcribes one file and writes its own transcript.
+    private func runSingleJobUnit(
+        _ jobID: TranscriptionJob.ID,
+        position: Int,
+        total: Int,
+        configuration: TranscriptionConfiguration,
+        batchGeminiCredentials: [GeminiAPIKeyCredential]?,
+        namingAPIKey: String?
+    ) async throws {
+        let outcome = try await runJob(
+            jobID,
+            position: position,
+            total: total,
+            configuration: configuration,
+            batchGeminiCredentials: batchGeminiCredentials,
+            namingAPIKey: namingAPIKey,
+            silentSourceFinishesStandalone: true
+        )
+
+        switch outcome {
+        case .skipped, .finishedStandalone:
+            return
+        case .transcribed(let transcript):
+            guard let sourceURL = jobs.first(where: { $0.id == jobID })?.sourceURL else { return }
+
+            updateJob(jobID) { job in
+                job.status = .exporting
+                job.progress = 0.9
+                job.transcript = transcript
+            }
+
+            let outputURLs = try await exportOutputs(
+                transcript,
+                sourceURL: sourceURL,
+                configuration: configuration,
+                namingAPIKey: namingAPIKey
+            )
+
+            updateJob(jobID) { job in
+                job.status = .completed
+                job.progress = 1
+                job.chunkProgress = nil
+                job.outputURLs = outputURLs
+                job.errorMessage = nil
+                job.completedAt = Date()
+            }
+        }
+    }
+
+    /// Transcribes every file in a group and writes their single combined
+    /// transcript.
+    ///
+    /// A part that fails leaves the rest cancelled rather than quietly
+    /// producing a transcript that is missing one of the recordings the user
+    /// grouped together.
+    private func runCombinedJobUnit(
+        _ memberIDs: [TranscriptionJob.ID],
+        positionsByJobID: [TranscriptionJob.ID: Int],
+        total: Int,
+        configuration: TranscriptionConfiguration,
+        batchGeminiCredentials: [GeminiAPIKeyCredential]?,
+        namingAPIKey: String?
+    ) async throws {
+        var parts: [(sourceURL: URL, transcript: Transcript)] = []
+
+        for (offset, jobID) in memberIDs.enumerated() {
+            do {
+                let outcome = try await runJob(
+                    jobID,
+                    position: positionsByJobID[jobID] ?? offset + 1,
+                    total: total,
+                    configuration: configuration,
+                    batchGeminiCredentials: batchGeminiCredentials,
+                    namingAPIKey: namingAPIKey,
+                    // A silent part of a group still contributes its note to
+                    // the combined transcript instead of finishing alone.
+                    silentSourceFinishesStandalone: false
+                )
+
+                switch outcome {
+                case .skipped, .finishedStandalone:
+                    continue
+                case .transcribed(let transcript):
+                    guard let sourceURL = jobs.first(where: { $0.id == jobID })?.sourceURL else { continue }
+                    parts.append((sourceURL, transcript))
+                }
+            } catch {
+                guard !Task.isCancelled else {
+                    cancelJobs(memberIDs)
+                    throw error
+                }
+
+                updateJob(jobID) { job in
                     job.status = .failed
                     job.chunkProgress = nil
                     job.errorMessage = GeminiTranscriptionService.redactingCredentialsInProviderText(error.localizedDescription)
                     job.completedAt = Date()
                 }
+
+                for remainingID in memberIDs[(offset + 1)...] {
+                    updateJob(remainingID) { job in
+                        job.status = .cancelled
+                        job.chunkProgress = nil
+                        job.errorMessage = "Cancelled — another file in this combined transcript failed"
+                        job.completedAt = Date()
+                    }
+                }
+                return
             }
         }
+
+        guard !parts.isEmpty else { return }
+
+        for id in memberIDs {
+            updateJob(id) { job in
+                job.status = .exporting
+                job.progress = 0.9
+            }
+        }
+
+        statusMessage = "Combining \(parts.count) files into one transcript…"
+
+        do {
+            let (mergedTranscript, outputURLs) = try await exportCombinedOutputs(
+                parts: parts,
+                configuration: configuration,
+                namingAPIKey: namingAPIKey
+            )
+
+            for id in memberIDs {
+                updateJob(id) { job in
+                    job.status = .completed
+                    job.progress = 1
+                    job.chunkProgress = nil
+                    job.transcript = mergedTranscript
+                    job.outputURLs = outputURLs
+                    job.errorMessage = nil
+                    job.completedAt = Date()
+                }
+            }
+        } catch {
+            guard !Task.isCancelled else {
+                cancelJobs(memberIDs)
+                return
+            }
+            let message = GeminiTranscriptionService.redactingCredentialsInProviderText(error.localizedDescription)
+            for id in memberIDs {
+                updateJob(id) { job in
+                    job.status = .failed
+                    job.chunkProgress = nil
+                    job.errorMessage = message
+                    job.completedAt = Date()
+                }
+            }
+        }
+    }
+
+    /// Extracts the audio for one queued file and transcribes it.
+    private func runJob(
+        _ jobID: TranscriptionJob.ID,
+        position: Int,
+        total: Int,
+        configuration: TranscriptionConfiguration,
+        batchGeminiCredentials: [GeminiAPIKeyCredential]?,
+        namingAPIKey: String?,
+        silentSourceFinishesStandalone: Bool
+    ) async throws -> JobRunOutcome {
+        updateJob(jobID) { job in
+            job.status = .extractingAudio
+            job.progress = 0.08
+            job.chunkProgress = nil
+            job.errorMessage = nil
+            job.outputURLs = []
+            job.transcript = nil
+            job.startedAt = Date()
+            job.completedAt = nil
+        }
+
+        guard let sourceURL = jobs.first(where: { $0.id == jobID })?.sourceURL else {
+            return .skipped
+        }
+
+        let jobName = sourceURL.deletingPathExtension().lastPathComponent
+        activeJobID = jobID
+        geminiCredentialFailureMessage = nil
+        statusMessage = "[\(position) of \(total)] \(jobName) — Extracting audio"
+
+        guard let audioExtractor else {
+            throw WhisperTranscriptionError.pythonMissing
+        }
+
+        let audioLevel = try await audioExtractor.measureAudioLevel(of: sourceURL)
+
+        if audioLevel.isEffectivelySilent {
+            let transcript = Self.silentTranscript(
+                sourceURL: sourceURL,
+                localeIdentifier: configuration.localeIdentifier,
+                audioLevel: audioLevel
+            )
+
+            guard silentSourceFinishesStandalone else {
+                return .transcribed(transcript)
+            }
+
+            updateJob(jobID) { job in
+                job.status = .exporting
+                job.progress = 0.9
+                job.transcript = transcript
+            }
+
+            let outputURLs = try await exportOutputs(
+                transcript,
+                sourceURL: sourceURL,
+                configuration: configuration,
+                namingAPIKey: namingAPIKey
+            )
+
+            updateJob(jobID) { job in
+                job.status = .completed
+                job.progress = 1
+                job.chunkProgress = nil
+                job.outputURLs = outputURLs
+                job.errorMessage = nil
+                job.completedAt = Date()
+            }
+            return .finishedStandalone
+        }
+
+        let usesGemini = WhisperModelPreset.isGeminiTranscribe(configuration.modelIdentifier)
+        let audioURL = try await audioExtractor.extractAudio(
+            from: sourceURL,
+            preserveSourceQuality: usesGemini
+        )
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+
+        try Task.checkCancellation()
+
+        updateJob(jobID) { job in
+            job.status = .transcribing
+            job.progress = 0.2
+            job.chunkProgress = nil
+        }
+
+        let transcript: Transcript
+        if WhisperModelPreset.isGeminiTranscribe(configuration.modelIdentifier) {
+            let credentials = batchGeminiCredentials ?? []
+            guard !credentials.isEmpty else {
+                throw GeminiTranscriptionError.apiKeysMissing
+            }
+            transcript = try await geminiTranscriptionService.transcribe(
+                audioURL: audioURL,
+                sourceName: sourceURL.lastPathComponent,
+                localeIdentifier: configuration.localeIdentifier,
+                credentials: credentials,
+                options: configuration.geminiOptions,
+                audioExtractor: audioExtractor,
+                progress: { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if let failure = progress.credentialFailure {
+                            self.geminiCredentialFailureMessage =
+                                "\(failure.label) failed: \(failure.reason)"
+                        }
+                        self.statusMessage = progress.phase
+                        self.updateJob(jobID) { job in
+                            let fraction = Double(progress.completedChunks) / Double(max(progress.totalChunks, 1))
+                            job.progress = min(0.86, 0.2 + fraction * 0.66)
+                            job.chunkProgress = ChunkProgress(
+                                completed: progress.completedChunks,
+                                total: progress.totalChunks
+                            )
+                        }
+                    }
+                },
+                onCredentialUsed: { [weak self] id in
+                    Task { @MainActor [weak self] in
+                        self?.recordGeminiCredentialUse(id)
+                    }
+                }
+            )
+        } else {
+            guard let whisperService else {
+                throw WhisperTranscriptionError.pythonMissing
+            }
+            statusMessage = "[\(position) of \(total)] \(jobName) — Transcribing"
+            transcript = try await whisperService.transcribe(
+                audioURL: audioURL,
+                sourceName: sourceURL.lastPathComponent,
+                localeIdentifier: configuration.localeIdentifier,
+                modelIdentifier: configuration.modelIdentifier,
+                chunkSeconds: configuration.chunkSeconds,
+                chunkWorkerCount: configuration.chunkWorkerCount,
+                wordTimestamps: configuration.requiresWordTimestamps,
+                progress: { [weak self] update in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.statusMessage = "[\(position) of \(total)] \(jobName) — \(update.phase)"
+                        guard update.totalChunks > 0 else { return }
+                        self.updateJob(jobID) { job in
+                            job.progress = min(0.86, 0.2 + update.fraction * 0.66)
+                            job.chunkProgress = ChunkProgress(
+                                completed: update.completedChunks,
+                                total: update.totalChunks
+                            )
+                        }
+                    }
+                }
+            )
+        }
+
+        try Task.checkCancellation()
+
+        return .transcribed(transcript)
     }
 
     private func exportOutputs(
@@ -2059,6 +2509,106 @@ final class TranscriptionStore: ObservableObject {
         outputURLs.append(try transcriptLinker.write(linkMetadata))
 
         return outputURLs
+    }
+
+    /// Writes one transcript for a group of files.
+    ///
+    /// The parts are folded onto a single continuous timeline, exported once
+    /// under one name, and linked from every source that contributed, so
+    /// re-importing any one of them rediscovers the combined result.
+    private func exportCombinedOutputs(
+        parts: [(sourceURL: URL, transcript: Transcript)],
+        configuration: TranscriptionConfiguration,
+        namingAPIKey: String?
+    ) async throws -> (transcript: Transcript, outputURLs: [URL]) {
+        try Task.checkCancellation()
+
+        guard let firstPart = parts.first else {
+            throw TranscriptMergerError.noParts
+        }
+
+        let mergedTranscript = try TranscriptMerger.merge(
+            parts.map { TranscriptPart(sourceName: $0.sourceURL.lastPathComponent, transcript: $0.transcript) }
+        )
+
+        let fallbackNaming = TranscriptNamingService.deterministicSuggestion(for: firstPart.sourceURL)
+        let naming: TranscriptNamingSuggestion
+        if configuration.smartNamingEnabled, let namingAPIKey,
+           let suggestion = await transcriptNamingService.suggestName(
+            for: mergedTranscript,
+            sourceURL: firstPart.sourceURL,
+            apiKey: namingAPIKey
+           ) {
+            naming = suggestion
+        } else {
+            naming = fallbackNaming
+        }
+
+        let transcriptDirectory = try OutputFolderPlanner.createTranscriptDirectory(
+            rootDirectory: configuration.outputDirectory,
+            title: naming.folderName
+        )
+        let baseName = OutputFolderPlanner.sanitizedBaseName(naming.title)
+        var outputURLs: [URL] = []
+        let exportFormats = configuration.formats.intersection(ExportFormat.sidecarFormats)
+
+        if !exportFormats.isEmpty {
+            outputURLs.append(
+                contentsOf: try await exporter.export(
+                    mergedTranscript,
+                    sourceURL: firstPart.sourceURL,
+                    to: transcriptDirectory,
+                    formats: exportFormats,
+                    baseName: baseName
+                )
+            )
+        }
+
+        let sourcePaths = parts.map { $0.sourceURL.standardizedFileURL.path }
+        let sourceNames = parts.map { $0.sourceURL.lastPathComponent }
+
+        func linkMetadata(for sourceURL: URL, transcriptURLs: [URL], manifestURL: URL) -> TranscriptLinkMetadata {
+            transcriptLinker.metadata(
+                for: mergedTranscript,
+                sourceURL: sourceURL,
+                transcriptURLs: transcriptURLs,
+                manifestURL: manifestURL,
+                modelIdentifier: configuration.modelIdentifier,
+                displayName: naming.title,
+                folderName: naming.folderName,
+                namingProvider: naming.provider,
+                namingModelIdentifier: naming.modelIdentifier,
+                namingStrategy: naming.strategy,
+                transcriptDirectoryURL: transcriptDirectory,
+                sourcePaths: sourcePaths,
+                sourceNames: sourceNames
+            )
+        }
+
+        let manifestURL = transcriptLinker.manifestURL(
+            for: firstPart.sourceURL,
+            outputDirectory: transcriptDirectory,
+            baseName: baseName
+        )
+        var metadata = linkMetadata(for: firstPart.sourceURL, transcriptURLs: outputURLs, manifestURL: manifestURL)
+        metadata.transcriptPaths = outputURLs.map { $0.standardizedFileURL.path }
+        outputURLs.append(try transcriptLinker.write(metadata))
+
+        // One combined transcript, several sources: every other part gets its
+        // own hidden pointer to the same result. Best-effort, because a
+        // read-only media folder must not fail a transcript that is already
+        // written.
+        for sourceURL in parts.dropFirst().map(\.sourceURL) {
+            var memberMetadata = linkMetadata(
+                for: sourceURL,
+                transcriptURLs: outputURLs,
+                manifestURL: manifestURL
+            )
+            memberMetadata.transcriptPaths = outputURLs.map { $0.standardizedFileURL.path }
+            transcriptLinker.writeSourceSidecar(memberMetadata)
+        }
+
+        return (mergedTranscript, outputURLs)
     }
 
     private func updateJob(_ id: TranscriptionJob.ID, mutate: (inout TranscriptionJob) -> Void) {

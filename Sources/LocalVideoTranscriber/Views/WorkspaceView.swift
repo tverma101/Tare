@@ -26,7 +26,12 @@ struct WorkspaceView: View {
                 DropZoneView(store: store)
             } else {
                 QueueTableView(store: store, detailJobID: $detailJobID)
-                    .overlay { DropHighlight(isTargeted: store.dropIsTargeted) }
+                    .overlay {
+                        DropHighlight(
+                            isTargeted: store.dropIsTargeted,
+                            label: "Drop on a file to combine them into one transcript"
+                        )
+                    }
             }
 
             if store.isRunning || store.isPreparingModel {
@@ -44,6 +49,7 @@ struct WorkspaceView: View {
 /// dragged in.
 private struct DropHighlight: View {
     let isTargeted: Bool
+    let label: String
 
     var body: some View {
         RoundedRectangle(cornerRadius: Radius.card)
@@ -55,7 +61,7 @@ private struct DropHighlight: View {
             .animation(.easeOut(duration: 0.12), value: isTargeted)
             .overlay {
                 if isTargeted {
-                    Label("Drop to add", systemImage: "plus.circle.fill")
+                    Label(label, systemImage: "square.stack.3d.up")
                         .font(Typography.pageTitle)
                         .foregroundStyle(Palette.active)
                 }
@@ -156,8 +162,13 @@ private struct ResultBar: View {
     }
 
     private func title(completed: Int, failed: Int) -> String {
+        let files = completed == 1 ? "1 file transcribed" : "\(completed) files transcribed"
+
         if failed == 0 {
-            return completed == 1 ? "Done — 1 file transcribed" : "Done — \(completed) files transcribed"
+            if completed > 0, let combined = store.combinedTranscriptsSummary {
+                return "Done — \(files) · \(combined)"
+            }
+            return "Done — \(files)"
         }
         if completed == 0 {
             return failed == 1 ? "1 file failed" : "\(failed) files failed"

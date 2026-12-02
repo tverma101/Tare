@@ -20,7 +20,7 @@ struct QueueTableView: View {
             .width(Metric.stateColumnWidth)
 
             TableColumn("File") { job in
-                FileCell(job: job)
+                FileCell(store: store, job: job)
             }
             .width(min: Metric.nameColumnMin, ideal: Metric.nameColumnIdeal)
 
@@ -41,6 +41,11 @@ struct QueueTableView: View {
                 // hands over its transcript, anything else its source recording.
                 TableRow(job)
                     .itemProvider { Self.dragProvider(for: job) }
+                    // Drop a file on a row to combine it with that row instead
+                    // of queueing it as a transcript of its own.
+                    .dropDestination(for: URL.self) { urls in
+                        store.groupFiles(urls, onto: job.id)
+                    }
             }
         }
         .tableStyle(.inset)
@@ -59,6 +64,11 @@ struct QueueTableView: View {
                 if job.status == .failed || job.status == .cancelled {
                     Button(job.status == .cancelled ? "Requeue" : "Retry") {
                         store.requeue(job.id)
+                    }
+                }
+                if store.groupInfo(for: job) != nil {
+                    Button("Transcribe on Its Own") {
+                        store.ungroupJob(job.id)
                     }
                 }
                 Divider()
@@ -143,6 +153,7 @@ private struct StateCell: View {
 /// The file name with one line beneath it saying what is happening to it, so
 /// the table needs no separate status, type, output, or note columns.
 private struct FileCell: View {
+    @ObservedObject var store: TranscriptionStore
     let job: TranscriptionJob
 
     var body: some View {
@@ -161,13 +172,26 @@ private struct FileCell: View {
                 .truncationMode(.tail)
         }
         .frame(height: Metric.rowHeightTwoLine, alignment: .leading)
-        .help(job.errorMessage ?? job.sourceURL.path)
+        .help(helpText)
     }
 
     private func subtitle(_ presentation: StatePresentation) -> String {
         var parts = [presentation.title]
         if let detail = presentation.detail { parts.append(detail) }
+        if let group = store.groupInfo(for: job) {
+            parts.append("part \(group.position) of \(group.total)")
+        }
         return parts.joined(separator: " · ")
+    }
+
+    private var helpText: String {
+        guard let group = store.groupInfo(for: job), let groupID = job.groupID else {
+            return job.errorMessage ?? job.sourceURL.path
+        }
+        let members = store.groupMemberJobs(groupID)
+            .map(\.displayName)
+            .joined(separator: ", ")
+        return "Part \(group.position) of \(group.total) in one combined transcript: \(members)"
     }
 }
 

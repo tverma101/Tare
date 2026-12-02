@@ -62,6 +62,10 @@ public struct TranscriptionJob: Identifiable, Hashable {
     public var createdAt: Date
     public var startedAt: Date?
     public var completedAt: Date?
+    /// The combined transcript this file is one part of, when the user has
+    /// grouped it with other files. Files sharing a group identifier are
+    /// transcribed together and written as a single transcript.
+    public var groupID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -75,7 +79,8 @@ public struct TranscriptionJob: Identifiable, Hashable {
         errorMessage: String? = nil,
         createdAt: Date = Date(),
         startedAt: Date? = nil,
-        completedAt: Date? = nil
+        completedAt: Date? = nil,
+        groupID: UUID? = nil
     ) {
         self.id = id
         self.sourceURL = sourceURL
@@ -89,6 +94,7 @@ public struct TranscriptionJob: Identifiable, Hashable {
         self.createdAt = createdAt
         self.startedAt = startedAt
         self.completedAt = completedAt
+        self.groupID = groupID
     }
 
     public var displayName: String {

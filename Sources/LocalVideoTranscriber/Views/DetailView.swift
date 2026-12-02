@@ -173,6 +173,15 @@ private struct JobStatusCard: View {
                     .foregroundStyle(.secondary)
             }
 
+            if let group = store.groupInfo(for: job) {
+                Label(
+                    "Part \(group.position) of \(group.total) in one combined transcript",
+                    systemImage: "square.stack.3d.up"
+                )
+                .font(Font.caption)
+                .foregroundStyle(.secondary)
+            }
+
             JobTimingView(job: job)
 
             if let errorMessage = job.errorMessage {

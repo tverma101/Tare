@@ -7,6 +7,7 @@ transcript artifacts to a folder on the Mac.
 ## Features
 
 - Batch queue for common video and audio files.
+- Combine files into one transcript: drag a file onto a queued file (or drag one queued file onto another) and Tare transcribes them together and writes a single transcript on one continuous timeline, with a heading naming each file. Ungroup any file from its row's context menu.
 - MKV organizer that can scan launch folders, clean show/movie names, move MKVs into a local media library, and start transcription from the organized files.
 - TV episodes organize as `Show Name/Season 01/Show Name - S01E03 - Episode Title.mkv` and write a `Table of Contents.md` in the show folder.
 - Local transcription with `ffmpeg` audio extraction, MLX Whisper, the custom Canary-Qwen MLX port, MLX-Audio STT models (Cohere Transcribe, realtime Voxtral, and Qwen3-ASR), the dedicated Voxtral Mini MLX backend, Parakeet v3, and MOSS-Diarize 0.9B.
@@ -76,7 +77,9 @@ Tare Transcripts/
 The visible manifest is pretty-printed for inspection. The hidden pointer next
 to the original media is compact JSON and contains the source path, size,
 modification time, transcript SHA-256, all output paths, the semantic display
-name/folder, and the provider/model/strategy used for naming. Existing Tare
+name/folder, and the provider/model/strategy used for naming. A combined
+transcript additionally lists every source it was built from, and each of those
+sources keeps its own pointer to the same transcript. Existing Tare
 pre-smart-naming manifests remain readable.
 
 FreeLLMAPI is an optional local desktop app. Paste its unified API key into
@@ -179,6 +182,37 @@ it does not provide word timestamps. The Models tab can download a selected
 repository into that same cache, but it does not present the full catalog
 until the user asks for it.
 
+## Combined transcripts
+
+Several recordings of the same event — four lecture parts, a meeting split
+across two recorders — are one transcript, not four. Drag a file onto a file
+already in the queue to group them:
+
+- Drop a file from Finder onto a queued row, or drag one queued row onto
+  another. The row under the drag says "Release to combine into one transcript".
+- Grouped rows show which part they are ("part 2 of 4"), and hovering a row
+  lists every file in the group.
+- Queue order is the order inside the combined transcript. New files join the
+  end of the queue; drag them in the order you want them combined.
+- The batch writes **one** transcript: the second file's text starts at the
+  second the first file's speech ended, so plain text, SRT, VTT, JSON, word
+  timings, and lyrics all run on one timeline with no overlapping times. Each
+  file gets a heading — `--- 2. Lecture 2.m4a ---` — in the plain and
+  timestamped text.
+- One smart name, one folder, one `.tare-link.json`. Every source file also
+  gets its own hidden pointer to that same transcript, so re-importing any part
+  rediscovers the combined result (the manifest records `sourcePaths` and
+  `sourceNames` for all of them).
+- The setup pane reports what the groups will do ("4 files combine into 1
+  transcript") before you press Transcribe, and the result bar reports what
+  they produced ("Done — 4 files transcribed · 1 combined transcript").
+- Auto-embedding (subtitles into video sources, lyrics into audio sources)
+  applies to files transcribed on their own; a combined transcript is written as
+  its own files rather than attached to any one of its sources.
+- If any part fails, the other parts are cancelled rather than written into a
+  transcript that is silently missing a recording. Retry or requeue one part and
+  the rest of its group comes back with it.
+
 ## Finder Quick Actions
 
 ```bash
@@ -244,6 +278,15 @@ entry naming the signing team; `$(AppIdentifierPrefix)` is only substituted when
 a provisioning profile is embedded, so a template entitlements file has to be
 generated per signing team.
 
+The staged `TranscriberBatch` CLI reads the same keys for
+`--backend gemini`. Those Keychain items trust the creating app, so the CLI is
+asked for access the first time; the installer signs the binary with the same
+stable Apple Development identity as the app (`TARE_CODESIGN_IDENTITY` is
+honoured here too), so one **Always Allow** keeps working across reinstalls. An
+ad-hoc-signed rebuild changes the binary's identity and prompts again. For fully
+headless runs, `TARE_GEMINI_API_KEY` supplies the key for that one run without
+touching the Keychain or being stored anywhere.
+
 ## Accessibility
 
 Every job state pairs a distinct symbol shape with required text, so state is
@@ -260,10 +303,23 @@ The only animation is the progress bar fill, and it respects Reduce Motion.
 ```bash
 swift run TranscriberCoreSmokeTests
 swift run TranscriberBatch -- --attach-to-source --output "$HOME/Documents/Tare" path/to/video.mp4
+swift run TranscriberBatch -- --combine --output "$HOME/Documents/Tare" part1.m4a part2.m4a part3.m4a
+swift run TranscriberBatch -- --backend gemini --flat-output --output "$HOME/Documents/Tare" path/to/lecture.m4a
 ./script/build_and_run.sh --verify
 ./script/build_and_run.sh --dmg
 ./script/build_and_run.sh --install
 ```
+
+`--backend gemini` (or `--model gemini-3.5-transcribe`) transcribes through
+Google Gemini using the enabled API keys saved in the macOS Keychain by the
+app, with the same safe chunking and key failover as the app; a headless run
+can pass `TARE_GEMINI_API_KEY` instead. `--gemini-speakers` adds speaker
+labels and `--gemini-vocabulary TERM,TERM` biases recognition toward given
+terms. Every other model keeps transcribing locally.
+
+`TranscriberBatch --combine` is the same combining behaviour for several files
+given to the command line, or to the Finder Quick Actions: one transcript on one
+continuous timeline, one folder, and a link beside every source.
 
 The normal run path stages its temporary development app outside the project
 `dist/` directory. Release packaging stages the app in a temporary directory,

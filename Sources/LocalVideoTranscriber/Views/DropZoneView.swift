@@ -15,7 +15,7 @@ struct DropZoneView: View {
             Text(store.dropIsTargeted ? "Release to add" : "Add audio or video")
                 .font(Typography.pageTitle)
 
-            Text("Drop files or folders here, or choose them from your Mac.\nMP3, WAV, M4A, MP4, MOV, MKV and more.")
+            Text("Drop files or folders here, or choose them from your Mac.\nDrop a file onto a queued file to combine them into one transcript.\nMP3, WAV, M4A, MP4, MOV, MKV and more.")
                 .font(Typography.body)
                 .foregroundStyle(Palette.textSecondary)
                 .multilineTextAlignment(.center)

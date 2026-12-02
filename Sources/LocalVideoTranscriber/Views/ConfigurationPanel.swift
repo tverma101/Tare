@@ -136,6 +136,12 @@ struct ConfigurationPanel: View {
                     .font(Typography.caption)
                     .foregroundStyle(Palette.textSecondary)
                     .padding(.horizontal, Space.page)
+            } else if !isBusy, let summary = store.combineSummary {
+                Label(summary, systemImage: "square.stack.3d.up")
+                    .font(Typography.caption)
+                    .foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Space.page)
             }
 
             Button {
@@ -325,6 +331,16 @@ struct OutputOptionsView: View {
                 .help("Uses FreeLLMAPI when it is open. Set it up in Settings.")
             Toggle("Add subtitles to the video files", isOn: $store.attachCaptionedVideoToSource)
                 .help("Replaces the video in place and keeps the original in a backup folder.")
+
+            if store.attachCaptionedVideoToSource, store.combineSummary != nil {
+                Label(
+                    "Subtitles and lyrics are added only to files transcribed on their own; a combined transcript is written as its own files.",
+                    systemImage: "info.circle"
+                )
+                .font(Typography.caption)
+                .foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
 
             Button("More in Settings…") {
                 store.page = .settings(.general)

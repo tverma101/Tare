@@ -3,7 +3,7 @@ import Foundation
 /// The durable relationship between a source media file and the transcript
 /// artifacts produced for it by Tare.
 public struct TranscriptLinkMetadata: Codable, Hashable, Sendable {
-    public static let currentSchemaVersion = 2
+    public static let currentSchemaVersion = 3
 
     public var schemaVersion: Int
     public var linkID: UUID
@@ -26,6 +26,11 @@ public struct TranscriptLinkMetadata: Codable, Hashable, Sendable {
     public var namingModelIdentifier: String?
     public var namingStrategy: String?
     public var transcriptDirectoryPath: String?
+    /// Every source this transcript was built from, when it is a combined
+    /// transcript. Optional so manifests written by earlier Tare versions
+    /// remain readable.
+    public var sourcePaths: [String]?
+    public var sourceNames: [String]?
 
     public init(
         schemaVersion: Int = TranscriptLinkMetadata.currentSchemaVersion,
@@ -46,7 +51,9 @@ public struct TranscriptLinkMetadata: Codable, Hashable, Sendable {
         namingProvider: String? = nil,
         namingModelIdentifier: String? = nil,
         namingStrategy: String? = nil,
-        transcriptDirectoryPath: String? = nil
+        transcriptDirectoryPath: String? = nil,
+        sourcePaths: [String]? = nil,
+        sourceNames: [String]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.linkID = linkID
@@ -67,6 +74,8 @@ public struct TranscriptLinkMetadata: Codable, Hashable, Sendable {
         self.namingModelIdentifier = namingModelIdentifier
         self.namingStrategy = namingStrategy
         self.transcriptDirectoryPath = transcriptDirectoryPath
+        self.sourcePaths = sourcePaths
+        self.sourceNames = sourceNames
     }
 
     public var primaryTranscriptPath: String? {
@@ -76,5 +85,17 @@ public struct TranscriptLinkMetadata: Codable, Hashable, Sendable {
     public var primaryTranscriptURL: URL? {
         guard let primaryTranscriptPath else { return nil }
         return URL(fileURLWithPath: primaryTranscriptPath)
+    }
+
+    /// Whether this link describes a transcript produced from the given source,
+    /// including when the source is only one part of a combined transcript.
+    public func covers(sourceURL: URL) -> Bool {
+        let sourcePath = sourceURL.standardizedFileURL.path
+        if self.sourcePath == sourcePath { return true }
+        if sourcePaths?.contains(sourcePath) == true { return true }
+
+        let sourceName = sourceURL.lastPathComponent
+        if self.sourceName.caseInsensitiveCompare(sourceName) == .orderedSame { return true }
+        return sourceNames?.contains { $0.caseInsensitiveCompare(sourceName) == .orderedSame } ?? false
     }
 }

@@ -35,6 +35,10 @@ enum TranscriberCoreSmokeTests {
             try await testExporterRemovesReleaseTagsFromOutputBasename()
             try await testExporterFormatsSubtitleTextForPlayers()
             try await testExporterWritesEmptyCaptionCuesForNoSpeech()
+            try testTranscriptMergerBuildsOneContinuousTimeline()
+            try await testTranscriptMergerExportsOneCombinedTranscript()
+            try testTranscriptLinkerWritesCombinedManifestForEverySource()
+            try testTranscriptDecodesWithoutSourceNames()
             print("TranscriberCoreSmokeTests exports passed")
             return
         }
@@ -53,6 +57,10 @@ enum TranscriberCoreSmokeTests {
         try await testExporterRemovesReleaseTagsFromOutputBasename()
         try await testExporterFormatsSubtitleTextForPlayers()
         try await testExporterWritesEmptyCaptionCuesForNoSpeech()
+        try testTranscriptMergerBuildsOneContinuousTimeline()
+        try await testTranscriptMergerExportsOneCombinedTranscript()
+        try testTranscriptLinkerWritesCombinedManifestForEverySource()
+        try testTranscriptDecodesWithoutSourceNames()
         try await testCaptionedVideoExportEmbedsSubtitleTrack()
         try await testAttachToSourceReplacesMKVWithEmbeddedSubtitleTrack()
         try await testAttachToSourcePackagesMP4AsSelectableMKV()
@@ -1945,6 +1953,181 @@ enum TranscriberCoreSmokeTests {
 
         let preferred = SupportedMedia.preferredMacCompatibleURLs(from: urls)
         try expect(preferred.map(\.lastPathComponent) == ["Clip.mp4", "OnlyMKV.mkv", "Other.m4a"], "Mac-compatible preference ordering is wrong.")
+    }
+
+    private static func testTranscriptMergerBuildsOneContinuousTimeline() throws {
+        let merged = try TranscriptMerger.merge([
+            TranscriptPart(sourceName: "Interview.mov", transcript: makeTranscript()),
+            TranscriptPart(sourceName: "Lecture 2.m4a", transcript: makeSecondTranscriptPart())
+        ])
+
+        try expect(merged.sourceNames == ["Interview.mov", "Lecture 2.m4a"], "Merged transcript should list every source.")
+        try expect(merged.sourceName == "Combined transcript (2 files)", "Merged transcript should name itself by its part count.")
+        try expect(merged.localeIdentifier == "en_US", "Merged transcript should keep the language of its parts.")
+        try expect(merged.createdAt == Date(timeIntervalSince1970: 0), "Merged transcript should start when its earliest part starts.")
+
+        try expect(merged.segments.count == 3, "Merged transcript should contain every segment from every part.")
+        try expect(merged.segments.map(\.index) == [1, 2, 3], "Merged segments should be numbered across the whole transcript.")
+
+        // The first part speaks until 5.2s, so the second part starts there
+        // instead of overlapping it at its own 0.5s mark.
+        try expect(abs(merged.segments[2].startTime - 5.7) < 0.001, "Second part should start where the first part's speech ended.")
+        try expect(abs(merged.segments[2].endTime - 7.7) < 0.001, "Second part should keep its own duration.")
+        try expect(abs(merged.segments[2].words[0].startTime - 5.7) < 0.001, "Second part's words should be shifted onto the combined timeline.")
+        try expect(merged.segments[2].words.map(\.index) == [1, 2], "Second part's words should be renumbered from one.")
+
+        let expectedText = """
+        --- 1. Interview.mov ---
+
+        First sentence. Second sentence.
+
+        --- 2. Lecture 2.m4a ---
+
+        Third sentence.
+        """
+        try expect(merged.fullText == expectedText, "Merged text should head each part with its source file.")
+
+        try expect(throws: TranscriptMergerError.noParts) {
+            _ = try TranscriptMerger.merge([])
+        }
+    }
+
+    private static func testTranscriptMergerExportsOneCombinedTranscript() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        let merged = try TranscriptMerger.merge([
+            TranscriptPart(sourceName: "Interview.mov", transcript: makeTranscript()),
+            TranscriptPart(sourceName: "Lecture 2.m4a", transcript: makeSecondTranscriptPart())
+        ])
+
+        let urls = try await TranscriptExporter().export(
+            merged,
+            sourceURL: URL(fileURLWithPath: "/tmp/Interview.mov"),
+            to: temporaryDirectory,
+            formats: [.text, .timestampedText, .srt]
+        )
+
+        try expect(urls.count == 3, "A combined transcript should export one set of files.")
+        try expect(
+            urls.map(\.lastPathComponent).sorted() == ["Interview.plain-transcript.txt", "Interview.transcript.srt", "Interview.transcript.txt"],
+            "Combined transcript filenames are wrong."
+        )
+
+        let plainText = try String(contentsOf: temporaryDirectory.appendingPathComponent("Interview.plain-transcript.txt"))
+        try expect(plainText.contains("--- 1. Interview.mov ---"), "Plain text should head each part with its source file.")
+        try expect(plainText.contains("--- 2. Lecture 2.m4a ---"), "Plain text should head every part with its source file.")
+
+        let timestampedText = try String(contentsOf: temporaryDirectory.appendingPathComponent("Interview.transcript.txt"))
+        try expect(
+            timestampedText.contains("Sources: Interview.mov, Lecture 2.m4a"),
+            "Timestamped text should list every source of a combined transcript."
+        )
+
+        let srt = try String(contentsOf: temporaryDirectory.appendingPathComponent("Interview.transcript.srt"))
+        try expect(
+            srt.contains("00:00:05,700 --> 00:00:07,700"),
+            "Combined SRT cues should run on one continuous timeline."
+        )
+    }
+
+    private static func testTranscriptLinkerWritesCombinedManifestForEverySource() throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        let mediaDirectory = temporaryDirectory.appendingPathComponent("Media", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
+
+        let first = mediaDirectory.appendingPathComponent("Interview.mov")
+        let second = mediaDirectory.appendingPathComponent("Lecture 2.m4a")
+        for url in [first, second] {
+            try Data("audio".utf8).write(to: url)
+        }
+
+        let merged = try TranscriptMerger.merge([
+            TranscriptPart(sourceName: "Interview.mov", transcript: makeTranscript()),
+            TranscriptPart(sourceName: "Lecture 2.m4a", transcript: makeSecondTranscriptPart())
+        ])
+
+        let transcriptDirectory = temporaryDirectory.appendingPathComponent("Interview", isDirectory: true)
+        try FileManager.default.createDirectory(at: transcriptDirectory, withIntermediateDirectories: true)
+        let transcriptURL = transcriptDirectory.appendingPathComponent("Interview.plain-transcript.txt")
+        try Data("combined".utf8).write(to: transcriptURL)
+
+        let linker = TranscriptLinker()
+        let manifestURL = linker.manifestURL(for: first, outputDirectory: transcriptDirectory)
+        let sourcePaths = [first.standardizedFileURL.path, second.standardizedFileURL.path]
+        let sourceNames = ["Interview.mov", "Lecture 2.m4a"]
+
+        func metadata(for sourceURL: URL, transcriptURLs: [URL]) -> TranscriptLinkMetadata {
+            var metadata = linker.metadata(
+                for: merged,
+                sourceURL: sourceURL,
+                transcriptURLs: transcriptURLs,
+                manifestURL: manifestURL,
+                modelIdentifier: WhisperModelPreset.fastMultilingual.id,
+                sourcePaths: sourcePaths,
+                sourceNames: sourceNames
+            )
+            metadata.transcriptPaths = transcriptURLs.map { $0.standardizedFileURL.path }
+            return metadata
+        }
+
+        let manifest = try linker.write(metadata(for: first, transcriptURLs: [transcriptURL]))
+        linker.writeSourceSidecar(metadata(for: second, transcriptURLs: [transcriptURL, manifest]))
+
+        // Either source rediscovers the one combined transcript.
+        try expect(
+            linker.existingLink(for: first)?.primaryTranscriptPath == transcriptURL.path,
+            "The first source should find the combined transcript."
+        )
+        try expect(
+            linker.existingLink(for: second)?.primaryTranscriptPath == transcriptURL.path,
+            "Every part source should find the combined transcript."
+        )
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(
+            TranscriptLinkMetadata.self,
+            from: try Data(contentsOf: manifest)
+        )
+        try expect(decoded.schemaVersion == TranscriptLinkMetadata.currentSchemaVersion, "Combined manifests should use the current schema.")
+        try expect(decoded.sourcePaths == sourcePaths, "The manifest should record every combined source path.")
+        try expect(decoded.sourceNames == sourceNames, "The manifest should record every combined source name.")
+    }
+
+    private static func testTranscriptDecodesWithoutSourceNames() throws {
+        // Dates are written as seconds since 2001 by the default Codable date
+        // strategy, so this stands in for a transcript JSON from an older Tare.
+        let json = """
+        {"sourceName":"Interview.mov","createdAt":-978307200,"localeIdentifier":"en_US","fullText":"Hello.","segments":[]}
+        """
+        let decoded = try JSONDecoder().decode(Transcript.self, from: Data(json.utf8))
+        try expect(decoded.sourceNames.isEmpty, "Transcripts written before combined transcripts should decode without source names.")
+    }
+
+    /// A second recording, deliberately starting before the first part's speech
+    /// ends, so the merge's timeline arithmetic is actually under test.
+    private static func makeSecondTranscriptPart() -> Transcript {
+        Transcript(
+            sourceName: "Lecture 2.m4a",
+            createdAt: Date(timeIntervalSince1970: 600),
+            localeIdentifier: "en_US",
+            fullText: "Third sentence.",
+            segments: [
+                TranscriptSegment(
+                    index: 1,
+                    startTime: 0.5,
+                    duration: 2.0,
+                    text: "Third sentence.",
+                    words: [
+                        TranscriptWord(index: 1, startTime: 0.5, duration: 1.0, text: "Third", probability: 0.95),
+                        TranscriptWord(index: 2, startTime: 1.5, duration: 1.0, text: "sentence.", probability: 0.94)
+                    ]
+                )
+            ]
+        )
     }
 
     private static func makeTranscript() -> Transcript {
