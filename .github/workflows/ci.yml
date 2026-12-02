@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg
+        run: brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+
+      - name: Validate shell and Python helpers
+        run: |
+          bash -n script/*.sh
+          python3 -m py_compile script/*.py
+
+      - name: Build Swift targets
+        run: swift build
+
+      - name: Run smoke tests
+        run: swift run TranscriberCoreSmokeTests
+
+      - name: Validate release packaging
+        run: ./script/package_release.sh --dmg

@@ -21,7 +21,7 @@ enum TranscriberBatch {
         var useSourceOutputDirectory = false
         var createBatchFolder = true
         var attachCaptionedVideoToSource = true
-        var modelIdentifier = WhisperModelPreset.fastMultilingual.id
+        var modelIdentifier = WhisperModelPreset.parakeetV3.id
         var localeIdentifier = WhisperLanguagePreset.auto.id
         var chunkSeconds = 600
         var chunkWorkerCount = 1

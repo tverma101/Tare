@@ -8,11 +8,11 @@ public enum FilenameCleanerError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .cleanerMissing:
-            return "Name Clean helper was not found."
+            return "Tare's filename cleaner was not found."
         case .pythonMissing:
             return "python3 was not found."
         case .invalidJSON(let message):
-            return "Name Clean returned unreadable JSON: \(message)"
+            return "The filename cleaner returned unreadable JSON: \(message)"
         }
     }
 }
@@ -72,11 +72,15 @@ public final class FilenameCleanerService {
             candidates.append(override)
         }
 
-        candidates.append(contentsOf: [
-            "~/Library/Application Support/NameClean/clean-name-cli.py",
-            "~/Experiemnts/NameCleanApp/clean-name-cli.py",
-            "~/Name Clean/NameCleanApp/clean-name-cli.py"
-        ])
+        if let bundledCleaner = Bundle.main.resourceURL?.appendingPathComponent("clean_names.py"),
+           fileManager.fileExists(atPath: bundledCleaner.path) {
+            candidates.append(bundledCleaner.path)
+        }
+
+        candidates.append("~/Library/Application Support/Tare/clean_names.py")
+        candidates.append(contentsOf: WhisperTranscriptionService.candidateRootURLs().map {
+            $0.appendingPathComponent("script/clean_names.py").path
+        })
 
         return candidates
             .map(expandedURL)

@@ -44,7 +44,7 @@ struct ModelsView: View {
                     if !store.downloadableModelPresets.isEmpty {
                         DisclosureGroup("Download another model", isExpanded: $isShowingDownloadCatalog) {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("Downloads go to your existing Hugging Face cache. Tare never puts model files in the app or DMG.")
+                                Text("Downloads go to your existing Hugging Face cache. Tare never puts model files or a monolithic Python environment in the app or DMG.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
 
@@ -88,7 +88,7 @@ struct ModelsView: View {
                     .font(.title2.weight(.semibold))
                 Text("Tare uses supported models already in your local Hugging Face cache.")
                     .foregroundStyle(.secondary)
-                Text("Model files are never bundled with the app or DMG.")
+                Text("Model files are never bundled with the app or DMG. The first download installs only the compact backend that model needs.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
@@ -118,7 +118,7 @@ struct ModelsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("No supported local models found", systemImage: "cube.transparent")
                 .font(.headline)
-            Text("Tare will use a model as soon as it appears in the local Hugging Face cache. Refresh after installing one, or expand “Download another model” below.")
+            Text("Choose a model below to download it and install its required backend on demand. If Python 3.10+ is missing, install it with `brew install python@3.12` first.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -212,10 +212,17 @@ struct ModelsView: View {
             Spacer()
 
             if needsRepair {
-                Button("Remove") {
-                    Task { await store.removeModel(preset) }
+                if status?.issueMessage?.localizedStandardContains("backend") == true {
+                    Button("Install backend") {
+                        Task { await store.downloadModel(preset) }
+                    }
+                    .disabled(store.modelOperation != nil)
+                } else {
+                    Button("Remove") {
+                        Task { await store.removeModel(preset) }
+                    }
+                    .disabled(store.modelOperation != nil || isActive)
                 }
-                .disabled(store.modelOperation != nil || isActive)
             } else {
                 Button("Download") {
                     Task { await store.downloadModel(preset) }

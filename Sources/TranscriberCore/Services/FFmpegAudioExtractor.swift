@@ -109,8 +109,8 @@ public final class FFmpegAudioExtractor {
             "-loglevel", "error",
             "-nostdin",
             "-y",
-            "-i", audioURL.path,
             "-ss", String(format: "%.3f", boundedStart),
+            "-i", audioURL.path,
             "-t", String(format: "%.3f", boundedDuration),
             "-vn",
             "-map", "0:a:0"

@@ -34,7 +34,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Transcribe audio locally with MLX Whisper, Parakeet v3, or MOSS-Diarize.")
     parser.add_argument("--audio", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--model", default="mlx-community/whisper-base-mlx")
+    parser.add_argument("--model", default=PARAKEET_MODEL_ID)
     parser.add_argument("--language")
     parser.add_argument("--chunk-seconds", type=int, default=default_chunk_seconds())
     parser.add_argument("--chunk-workers", type=int, default=int(os.environ.get("TARE_CHUNK_WORKERS", "1") or "1"))
@@ -275,6 +275,10 @@ def transcribe_parakeet(args, language):
     return payload
 
 
+def remote_code_execution_allowed() -> bool:
+    return os.environ.get("TARE_ALLOW_REMOTE_CODE", "").strip().lower() in {"1", "true", "yes"}
+
+
 def transcribe_moss(args, language):
     try:
         import torch
@@ -295,6 +299,13 @@ def transcribe_moss(args, language):
         raise RuntimeError(
             "MOSS supports recordings up to 90 minutes in one pass. "
             "Choose a Whisper model for automatic chunking or split this file first."
+        )
+
+    if not remote_code_execution_allowed():
+        raise RuntimeError(
+            "MOSS requires trust_remote_code=True, which executes repository-supplied Python code. "
+            "That execution is disabled by default. Only opt in after reviewing the upstream repository by "
+            "setting TARE_ALLOW_REMOTE_CODE=1, or choose a model that does not require remote code."
         )
 
     requested_device = str(args.device or "auto").strip().lower()

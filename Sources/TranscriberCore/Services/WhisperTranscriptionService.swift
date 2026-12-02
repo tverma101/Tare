@@ -13,7 +13,7 @@ public enum WhisperTranscriptionError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .pythonMissing:
-            return "The local transcription Python environment was not found. Run script/setup_transcription_backend.sh."
+            return "The local transcription backend is not installed. Open Models and download a local model; Tare installs the small backend it needs on demand."
         case .scriptMissing:
             return "The local transcription bridge script is missing from the app bundle."
         case .emptyResult:
@@ -99,12 +99,18 @@ public final class WhisperTranscriptionService {
             arguments.append("--word-timestamps")
         }
 
+        var environment = Self.transcriptionEnvironment()
+        // Transcription must use the model already approved through the
+        // Models tab; it must not turn a batch into an implicit multi-GB download.
+        environment["HF_HUB_OFFLINE"] = "1"
+
         do {
             _ = try await runner.run(
                 executableURL: pythonURL,
                 arguments: arguments,
-                environment: Self.transcriptionEnvironment(),
-                forwardOutput: true
+                environment: environment,
+                forwardOutput: true,
+                inheritEnvironment: false
             )
         } catch {
             throw Self.userFacingError(error, modelIdentifier: modelIdentifier)
@@ -159,20 +165,8 @@ public final class WhisperTranscriptionService {
             return URL(fileURLWithPath: path)
         }
 
-        if let applicationSupportDirectory = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first {
-            let installedPython = applicationSupportDirectory
-                .appendingPathComponent("Tare/.venv/bin/python")
-            if FileManager.default.isExecutableFile(atPath: installedPython.path) {
-                return installedPython
-            }
-        }
-
-        if let bundledPython = Bundle.main.resourceURL?.appendingPathComponent(".venv/bin/python"),
-           FileManager.default.isExecutableFile(atPath: bundledPython.path) {
-            return bundledPython
+        if let installedPython = BackendEnvironmentService.installedPythonURL() {
+            return installedPython
         }
 
         return candidateRootURLs()
@@ -243,7 +237,7 @@ public final class WhisperTranscriptionService {
             .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    private static func candidateRootURLs() -> [URL] {
+    public static func candidateRootURLs() -> [URL] {
         var urls: [URL] = []
         let currentDirectoryURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         urls.append(currentDirectoryURL)
@@ -273,6 +267,37 @@ public final class WhisperTranscriptionService {
 
         if let existingPath = processEnvironment["PATH"], !existingPath.isEmpty {
             environment["PATH"] = "\(fallbackPath):\(existingPath)"
+        }
+
+        // Keep backend subprocesses on a deliberately small environment. In
+        // particular, unrelated API tokens in the parent process are not
+        // forwarded to model adapters or pip. The keys below are required for
+        // caches, temporary files, Python/pip TLS, and explicit user opt-ins.
+        let allowedKeys = [
+            "HOME",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "SSL_CERT_FILE",
+            "HF_HOME",
+            "HF_HUB_CACHE",
+            "HF_HUB_OFFLINE",
+            "HF_TOKEN",
+            "TARE_ALLOW_REMOTE_CODE",
+            "TARE_CHUNK_SECONDS",
+            "TARE_MOSS_DEVICE",
+            "TARE_MOSS_DTYPE",
+            "TARE_MOSS_MAX_LENGTH",
+            "TARE_MOSS_MAX_NEW_TOKENS",
+            "TARE_MLX_CACHE_MB",
+            "TARE_PARAKEET_CHUNK_SECONDS",
+            "TARE_VOXTRAL_CHUNK_SECONDS",
+            "TARE_VOXTRAL_MAX_NEW_TOKENS"
+        ]
+        for key in allowedKeys {
+            if let value = processEnvironment[key], !value.isEmpty {
+                environment[key] = value
+            }
         }
 
         return environment

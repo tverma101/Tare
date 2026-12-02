@@ -891,10 +891,18 @@ enum TranscriberCoreSmokeTests {
     }
 
     private static func testWhisperEnvironmentIncludesHomebrewPath() throws {
-        let environment = WhisperTranscriptionService.transcriptionEnvironment(processEnvironment: ["PATH": "/usr/bin:/bin"])
+        let environment = WhisperTranscriptionService.transcriptionEnvironment(processEnvironment: [
+            "PATH": "/usr/bin:/bin",
+            "HOME": "/tmp/tare-home",
+            "UNRELATED_API_TOKEN": "must-not-forward",
+            "TARE_ALLOW_REMOTE_CODE": "1"
+        ])
         try expect(environment["PYTHONUNBUFFERED"] == "1", "Whisper environment should run Python unbuffered.")
         try expect(environment["PATH"]?.contains("/opt/homebrew/bin") == true, "Whisper environment should include Homebrew ffmpeg path.")
         try expect(environment["PATH"]?.contains("/usr/bin:/bin") == true, "Whisper environment should preserve the existing PATH.")
+        try expect(environment["HOME"] == "/tmp/tare-home", "Whisper environment should preserve HOME for caches.")
+        try expect(environment["UNRELATED_API_TOKEN"] == nil, "Whisper environment must not forward unrelated secrets.")
+        try expect(environment["TARE_ALLOW_REMOTE_CODE"] == "1", "Explicit remote-code opt-in should survive the minimized environment.")
     }
 
     private static func testWhisperLanguageSelection() throws {
@@ -938,7 +946,7 @@ enum TranscriberCoreSmokeTests {
         try expect(WhisperModelPreset.fastEnglish.id == "mlx-community/whisper-base.en-mlx", "Fast English model should use the base English local MLX preset.")
         try expect(!WhisperModelPreset.balancedEnglish.isMultilingual, "English-only preset should be marked as English-only.")
         try expect(WhisperModelPreset.all.prefix(3) == [.parakeetV3, .qwen3ASR6Bit, .voxtralMini8BitDense], "The recommended 16 GB model presets should be first in the catalog.")
-        try expect(WhisperModelPreset.normalizedIdentifier("") == WhisperModelPreset.fastMultilingual.id, "Empty model preference should resolve to the faster base preset.")
+        try expect(WhisperModelPreset.normalizedIdentifier("") == WhisperModelPreset.parakeetV3.id, "Empty model preference should resolve to the efficient Parakeet preset.")
         try expect(WhisperModelPreset.normalizedIdentifier("mlx-community/whisper-large-v3-turbo-4bit") == WhisperModelPreset.fastTurboMultilingual.id, "Old turbo 4-bit preference should resolve to the mlx-whisper compatible turbo preset.")
         try expect(WhisperModelPreset.normalizedIdentifier("mlx-community/whisper-small.en-mlx") == WhisperModelPreset.balancedEnglish.id, "Existing English preset should not be downgraded to the default model.")
         try expect(WhisperModelPreset.optimizedIdentifier(WhisperModelPreset.fastMultilingual.id, languageCode: "en") == WhisperModelPreset.fastEnglish.id, "English speed jobs should use the measured fast English preset.")

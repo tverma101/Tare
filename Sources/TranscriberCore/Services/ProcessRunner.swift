@@ -34,7 +34,8 @@ public final class ProcessRunner {
         executableURL: URL,
         arguments: [String],
         environment: [String: String] = [:],
-        forwardOutput: Bool = false
+        forwardOutput: Bool = false,
+        inheritEnvironment: Bool = true
     ) async throws -> ProcessResult {
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
             throw ProcessRunnerError.executableMissing(executableURL.path)
@@ -43,7 +44,9 @@ public final class ProcessRunner {
         let process = Process()
         process.executableURL = executableURL
         process.arguments = arguments
-        process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        process.environment = inheritEnvironment
+            ? ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+            : environment
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()

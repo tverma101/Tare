@@ -115,7 +115,7 @@ final class TranscriptionStore: ObservableObject {
     @Published private(set) var freeLLMAPIStatusMessage = "Optional: use the local FreeLLMAPI app for compact transcript names."
 
     private let audioExtractor: FFmpegAudioExtractor?
-    private let whisperService: WhisperTranscriptionService?
+    private var whisperService: WhisperTranscriptionService?
     private let exporter = TranscriptExporter()
     private let transcriptLinker = TranscriptLinker()
     private let captionedVideoExporter = CaptionedVideoExporter()
@@ -245,12 +245,12 @@ final class TranscriptionStore: ObservableObject {
                   !savedModel.isEmpty {
             let normalizedSavedModel = Self.normalizedModelIdentifier(savedModel)
             let selectedModelIdentifier = normalizedSavedModel == WhisperModelPreset.balancedMultilingual.id
-                ? WhisperModelPreset.fastMultilingual.id
+                ? WhisperModelPreset.parakeetV3.id
                 : normalizedSavedModel
             modelIdentifier = selectedModelIdentifier
             shouldRecoverUnavailableSavedModel = WhisperModelPreset.preset(for: selectedModelIdentifier)?.isLocal == true
         } else {
-            modelIdentifier = WhisperModelPreset.fastMultilingual.id
+            modelIdentifier = WhisperModelPreset.parakeetV3.id
             shouldSelectFirstLocalModel = true
         }
 
@@ -682,8 +682,12 @@ final class TranscriptionStore: ObservableObject {
         let effectiveModelIdentifier = WhisperModelPreset.optimizedIdentifier(modelIdentifier, languageCode: languageCode)
         let usesCloudModel = WhisperModelPreset.isGeminiTranscribe(effectiveModelIdentifier)
 
+        if whisperService == nil {
+            whisperService = try? WhisperTranscriptionService()
+        }
+
         guard usesCloudModel || whisperService != nil else {
-            statusMessage = "Run script/setup_transcription_backend.sh"
+            statusMessage = "Open Models and download a local model to install the backend"
             return
         }
 

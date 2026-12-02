@@ -56,6 +56,8 @@ cp "$ROOT_DIR/script/mlx_transcribe.py" "$RUN_RESOURCES/mlx_transcribe.py"
 cp "$ROOT_DIR/script/canary_transcribe.py" "$RUN_RESOURCES/canary_transcribe.py"
 cp "$ROOT_DIR/script/voxtral_transcribe.py" "$RUN_RESOURCES/voxtral_transcribe.py"
 cp "$ROOT_DIR/script/manage_models.py" "$RUN_RESOURCES/manage_models.py"
+cp "$ROOT_DIR/script/backend_environment.py" "$RUN_RESOURCES/backend_environment.py"
+cp "$ROOT_DIR/script/clean_names.py" "$RUN_RESOURCES/clean_names.py"
 cp "$ROOT_DIR/Assets/Tare.icns" "$RUN_RESOURCES/Tare.icns"
 chmod +x "$RUN_BINARY"
 

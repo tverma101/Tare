@@ -85,7 +85,7 @@ public struct TranscriptionConfiguration: Hashable {
     public init(
         outputDirectory: URL,
         localeIdentifier: String,
-        modelIdentifier: String = WhisperModelPreset.fastMultilingual.id,
+        modelIdentifier: String = WhisperModelPreset.parakeetV3.id,
         formats: Set<ExportFormat> = [.text],
         attachCaptionedVideoToSource: Bool = true,
         chunkSeconds: Int = 600,

@@ -4,9 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVICES_DIR="$HOME/Library/Services"
 TRANSCRIBER_SUPPORT_DIR="$HOME/Library/Application Support/Tare"
-NAMECLEAN_SUPPORT_DIR="$HOME/Library/Application Support/NameClean"
 
-mkdir -p "$SERVICES_DIR" "$TRANSCRIBER_SUPPORT_DIR" "$NAMECLEAN_SUPPORT_DIR"
+mkdir -p "$SERVICES_DIR" "$TRANSCRIBER_SUPPORT_DIR"
 
 # Remove the pre-Tare action so Finder does not expose two transcription entry points.
 rm -rf "$SERVICES_DIR/Transcribe with Local Video Transcriber.workflow"
@@ -15,36 +14,12 @@ cd "$ROOT_DIR"
 /usr/bin/swift build -c release --product TranscriberBatch >/dev/null
 BUILD_BIN="$(/usr/bin/swift build --show-bin-path -c release)/TranscriberBatch"
 cp "$BUILD_BIN" "$TRANSCRIBER_SUPPORT_DIR/TranscriberBatch"
-cp "$ROOT_DIR/script/mlx_transcribe.py" "$TRANSCRIBER_SUPPORT_DIR/mlx_transcribe.py"
-chmod +x "$TRANSCRIBER_SUPPORT_DIR/TranscriberBatch"
+for helper in mlx_transcribe.py canary_transcribe.py voxtral_transcribe.py manage_models.py backend_environment.py clean_names.py; do
+  cp "$ROOT_DIR/script/$helper" "$TRANSCRIBER_SUPPORT_DIR/$helper"
+done
+chmod +x "$TRANSCRIBER_SUPPORT_DIR/TranscriberBatch" "$TRANSCRIBER_SUPPORT_DIR/clean_names.py"
 
-CLEANER_SOURCE=""
-if [[ -n "${TARE_NAME_CLEAN_CLI:-}" && -f "$TARE_NAME_CLEAN_CLI" ]]; then
-  CLEANER_SOURCE="$TARE_NAME_CLEAN_CLI"
-else
-  for candidate in \
-    "$HOME/Name Clean/NameCleanApp/clean-name-cli.py" \
-    "$HOME/Projects/Experiments/NameCleanApp/clean-name-cli.py" \
-    "$NAMECLEAN_SUPPORT_DIR/clean-name-cli.py"
-  do
-    if [[ -f "$candidate" ]]; then
-      CLEANER_SOURCE="$candidate"
-      break
-    fi
-  done
-fi
-
-if [[ -z "$CLEANER_SOURCE" ]]; then
-  echo "Could not find clean-name-cli.py. Set TARE_NAME_CLEAN_CLI, or place it under Name Clean, Projects/Experiments, or Application Support." >&2
-  exit 1
-fi
-
-if [[ "$CLEANER_SOURCE" != "$NAMECLEAN_SUPPORT_DIR/clean-name-cli.py" ]]; then
-  cp "$CLEANER_SOURCE" "$NAMECLEAN_SUPPORT_DIR/clean-name-cli.py"
-fi
-chmod +x "$NAMECLEAN_SUPPORT_DIR/clean-name-cli.py"
-
-/usr/bin/python3 - "$ROOT_DIR" "$SERVICES_DIR" "$TRANSCRIBER_SUPPORT_DIR" "$NAMECLEAN_SUPPORT_DIR" <<'PY'
+/usr/bin/python3 - "$ROOT_DIR" "$SERVICES_DIR" "$TRANSCRIBER_SUPPORT_DIR" <<'PY'
 import plistlib
 import shutil
 import shlex
@@ -54,11 +29,12 @@ from pathlib import Path
 root = Path(sys.argv[1])
 services_dir = Path(sys.argv[2])
 transcriber_support_dir = Path(sys.argv[3])
-nameclean_support_dir = Path(sys.argv[4])
-cleaner = nameclean_support_dir / "clean-name-cli.py"
+cleaner = transcriber_support_dir / "clean_names.py"
 transcriber_batch = transcriber_support_dir / "TranscriberBatch"
 mlx_script = transcriber_support_dir / "mlx_transcribe.py"
-python = root / ".venv/bin/python"
+python = transcriber_support_dir / ".venv/bin/python"
+if not python.exists() and (root / ".venv/bin/python").exists():
+    python = root / ".venv/bin/python"
 
 actions = [
     ("Clean Name", "clean", "NSTouchBarWand"),
@@ -90,7 +66,7 @@ def input_prelude() -> str:
 def clean_command() -> str:
     return input_prelude() + f'''
 CLEANER={shlex.quote(str(cleaner))}
-LOG_DIR="$HOME/Library/Logs/NameClean"
+LOG_DIR="$HOME/Library/Logs/Tare"
 LOG_FILE="$LOG_DIR/quick-action-clean.log"
 mkdir -p "$LOG_DIR"
 
