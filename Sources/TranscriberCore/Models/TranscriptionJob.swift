@@ -38,11 +38,23 @@ public enum JobStatus: String, CaseIterable, Codable, Hashable {
     }
 }
 
+/// How far through a chunked transcription a job is.
+public struct ChunkProgress: Hashable, Sendable {
+    public let completed: Int
+    public let total: Int
+
+    public init(completed: Int, total: Int) {
+        self.completed = completed
+        self.total = total
+    }
+}
+
 public struct TranscriptionJob: Identifiable, Hashable {
     public let id: UUID
     public var sourceURL: URL
     public var status: JobStatus
     public var progress: Double
+    public var chunkProgress: ChunkProgress?
     public var transcript: Transcript?
     public var linkedTranscriptURL: URL?
     public var outputURLs: [URL]
@@ -50,24 +62,31 @@ public struct TranscriptionJob: Identifiable, Hashable {
     public var createdAt: Date
     public var startedAt: Date?
     public var completedAt: Date?
+    /// The combined transcript this file is one part of, when the user has
+    /// grouped it with other files. Files sharing a group identifier are
+    /// transcribed together and written as a single transcript.
+    public var groupID: UUID?
 
     public init(
         id: UUID = UUID(),
         sourceURL: URL,
         status: JobStatus = .queued,
         progress: Double = 0,
+        chunkProgress: ChunkProgress? = nil,
         transcript: Transcript? = nil,
         linkedTranscriptURL: URL? = nil,
         outputURLs: [URL] = [],
         errorMessage: String? = nil,
         createdAt: Date = Date(),
         startedAt: Date? = nil,
-        completedAt: Date? = nil
+        completedAt: Date? = nil,
+        groupID: UUID? = nil
     ) {
         self.id = id
         self.sourceURL = sourceURL
         self.status = status
         self.progress = progress
+        self.chunkProgress = chunkProgress
         self.transcript = transcript
         self.linkedTranscriptURL = linkedTranscriptURL
         self.outputURLs = outputURLs
@@ -75,6 +94,7 @@ public struct TranscriptionJob: Identifiable, Hashable {
         self.createdAt = createdAt
         self.startedAt = startedAt
         self.completedAt = completedAt
+        self.groupID = groupID
     }
 
     public var displayName: String {

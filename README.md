@@ -5,6 +5,7 @@ Tare is a native macOS batch transcriber for video and audio. It extracts audio 
 ## What it does
 
 - Batch-process common video and audio files with visible progress, elapsed time, and ETA.
+- Groups recordings into one transcript on a continuous timeline and provides a Library for reopening previous transcripts.
 - Uses efficient local models on demand; Parakeet v3 is the default fast, lower-memory choice.
 - Supports additional local Whisper, Qwen3-ASR, Voxtral, Cohere, Canary, Parakeet, and optional MOSS backends.
 - Offers optional Gemini 3.5 Transcribe cloud transcription with Keychain-backed API keys, safe long-file chunking, word timestamps, speaker labels, language detection, and key failover.
@@ -45,6 +46,7 @@ See:
 - [Gemini cloud transcription](docs/gemini-cloud.md)
 - [Finder Quick Actions](docs/quick-actions.md)
 - [Troubleshooting](docs/troubleshooting.md)
+- [Product troubleshooting note](docs/troubleshooting/ux-overhaul-20260927.md)
 
 ## Privacy and security
 

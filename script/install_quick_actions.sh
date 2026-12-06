@@ -13,6 +13,27 @@ rm -rf "$SERVICES_DIR/Transcribe with Local Video Transcriber.workflow"
 cd "$ROOT_DIR"
 /usr/bin/swift build -c release --product TranscriberBatch >/dev/null
 BUILD_BIN="$(/usr/bin/swift build --show-bin-path -c release)/TranscriberBatch"
+
+# Sign the staged CLI with the same stable identity the app build uses. Keychain
+# items the app created trust the creating app only, so an unsigned or ad-hoc
+# CLI prompts for Keychain access again after every rebuild. A stable designated
+# requirement means one "Always Allow" keeps working across reinstalls.
+resolve_signing_identity() {
+  if [[ -n "${TARE_CODESIGN_IDENTITY:-}" ]]; then
+    printf '%s' "$TARE_CODESIGN_IDENTITY"
+    return
+  fi
+  /usr/bin/security find-identity -v -p codesigning 2>/dev/null \
+    | /usr/bin/awk -F '"' '/Apple Development:/{print $2; exit}'
+}
+
+CLI_SIGNING_IDENTITY="$(resolve_signing_identity)"
+if [[ -z "$CLI_SIGNING_IDENTITY" ]]; then
+  CLI_SIGNING_IDENTITY="-"
+  echo "No Apple Development signing identity found; using ad-hoc signing. Gemini CLI runs may ask for Keychain access again after each reinstall." >&2
+fi
+/usr/bin/codesign --force --sign "$CLI_SIGNING_IDENTITY" --timestamp=none "$BUILD_BIN"
+
 cp "$BUILD_BIN" "$TRANSCRIBER_SUPPORT_DIR/TranscriberBatch"
 for helper in mlx_transcribe.py canary_transcribe.py voxtral_transcribe.py manage_models.py backend_environment.py clean_names.py; do
   cp "$ROOT_DIR/script/$helper" "$TRANSCRIBER_SUPPORT_DIR/$helper"

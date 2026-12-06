@@ -5,7 +5,7 @@ MODE="${1:---all}"
 APP_NAME="Tare"
 BUNDLE_ID="com.tejas.Tare"
 MIN_SYSTEM_VERSION="14.0"
-VERSION="${TARE_VERSION:-0.1.5}"
+VERSION="${TARE_VERSION:-0.1.14}"
 
 resolve_signing_identity() {
   if [[ -n "${TARE_CODESIGN_IDENTITY:-}" ]]; then
@@ -188,6 +188,10 @@ PLIST
 
 verify_bundle() {
   /usr/bin/codesign --verify --deep --strict "$STAGED_APP"
+  if [[ -e "$STAGED_RESOURCES/.venv" || -e "$STAGED_RESOURCES/runtime" ]]; then
+    echo "Refusing to ship a runtime inside Tare.app." >&2
+    exit 1
+  fi
   if find "$STAGED_APP" -type f \( -name '*.safetensors' -o -name '*.gguf' -o \( -name '*.bin' -a -size +32M \) \) -print -quit | grep -q .; then
     echo "Refusing to ship model weights inside Tare.app." >&2
     exit 1
