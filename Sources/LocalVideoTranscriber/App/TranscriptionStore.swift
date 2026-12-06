@@ -1006,21 +1006,10 @@ final class TranscriptionStore: ObservableObject {
     /// requeuing one part of a group brings the rest of that group back too.
     func requeue(_ id: TranscriptionJob.ID) {
         guard let job = jobs.first(where: { $0.id == id }) else { return }
-        guard job.status == .failed || job.status == .cancelled else { return }
-
-        var ids = [id]
-        if let groupID = job.groupID {
-            ids.append(
-                contentsOf: groupMemberJobs(groupID)
-                    .filter { $0.id != id && !$0.status.isTerminal }
-                    .map(\.id)
-            )
-        }
+        let ids = TranscriptionJob.retryIDs(in: jobs, selecting: id)
+        guard !ids.isEmpty else { return }
 
         for memberID in ids {
-            guard let member = jobs.first(where: { $0.id == memberID }),
-                  member.status == .failed || member.status == .cancelled else { continue }
-
             updateJob(memberID) { job in
                 job.status = .queued
                 job.progress = 0
@@ -2215,24 +2204,14 @@ final class TranscriptionStore: ObservableObject {
                     parts.append((sourceURL, transcript))
                 }
             } catch {
-                guard !Task.isCancelled else {
-                    cancelJobs(memberIDs)
+                if error is CancellationError || Task.isCancelled {
                     throw error
                 }
-
-                updateJob(jobID) { job in
-                    job.status = .failed
-                    job.chunkProgress = nil
-                    job.errorMessage = GeminiTranscriptionService.redactingCredentialsInProviderText(error.localizedDescription)
-                    job.completedAt = Date()
-                }
-
-                for remainingID in memberIDs[(offset + 1)...] {
-                    updateJob(remainingID) { job in
-                        job.status = .cancelled
-                        job.chunkProgress = nil
-                        job.errorMessage = "Cancelled — another file in this combined transcript failed"
-                        job.completedAt = Date()
+                let message = GeminiTranscriptionService.redactingCredentialsInProviderText(error.localizedDescription)
+                let finishedAt = Date()
+                for memberID in memberIDs {
+                    updateJob(memberID) {
+                        $0.finishCombinedPartAfterFailure(failedID: jobID, message: message, at: finishedAt)
                     }
                 }
                 return

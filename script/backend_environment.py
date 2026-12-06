@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 MINIMUM_PYTHON = (3, 10)
 DEFAULT_VENV = Path.home() / "Library" / "Application Support" / "Tare" / ".venv"
@@ -99,17 +100,26 @@ def main() -> int:
 
 def install(venv: Path, profile: str) -> None:
     python = venv_python(venv)
-    if not python.is_file():
+    is_new = not python.is_file()
+    if is_new:
         venv.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
 
-    state = read_state(venv)
-    profiles = set(state.get("profiles", []))
+    profiles = set() if is_new else installed_profiles(venv)
     required_profiles = {"core", profile}
-    missing_profiles = required_profiles - profiles
-    if missing_profiles:
+    all_profiles = profiles | required_profiles
+    repair = False
+    if profiles:
+        try:
+            verify_profiles(python, profiles | {"core"})
+        except (OSError, subprocess.CalledProcessError):
+            repair = True
+    if repair or not required_profiles <= profiles:
+        try:
+            subprocess.run([str(python), "-m", "pip", "--version"], check=True, stdout=sys.stderr)
+        except subprocess.CalledProcessError:
+            subprocess.run([str(python), "-m", "ensurepip", "--upgrade"], check=True, stdout=sys.stderr)
         run_pip(python, ["install", "--upgrade", "pip"])
-        all_profiles = profiles | required_profiles
         packages = list(CORE_PACKAGES)
         for installed_profile in sorted(all_profiles):
             packages.extend(PROFILE_PACKAGES[installed_profile])
@@ -118,24 +128,28 @@ def install(venv: Path, profile: str) -> None:
             for installed_profile in sorted(all_profiles)
             for package in PROFILE_NO_DEP_PACKAGES.get(installed_profile, ())
         ]
+        install_args = ["install", "--force-reinstall" if repair else "--upgrade"]
         if no_dep_packages:
-            run_pip(python, ["install", "--upgrade", "--no-deps", *dict.fromkeys(no_dep_packages)])
+            run_pip(python, [*install_args, "--no-deps", *dict.fromkeys(no_dep_packages)])
         if "whisper" in all_profiles:
             remove_unused_torch_requirement(venv)
-        if packages:
-            run_pip(python, ["install", "--upgrade", *dict.fromkeys(packages)])
-        for required_profile in sorted(required_profiles):
-            verify_imports(python, required_profile)
-        subprocess.run([str(python), "-m", "pip", "check"], check=True, stdout=sys.stderr)
-        profiles.update(required_profiles)
+        run_pip(python, [*install_args, *dict.fromkeys(packages)])
+        verify_profiles(python, all_profiles)
 
     state = {
         "version": 1,
-        "profiles": sorted(profiles),
+        "profiles": sorted(all_profiles),
         "pythonVersion": sys.version.split()[0],
     }
-    venv.parent.mkdir(parents=True, exist_ok=True)
-    (venv.parent / STATE_FILE).write_text(json.dumps(state, indent=2), encoding="utf-8")
+    state_path = venv.parent / STATE_FILE
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=state_path.parent, delete=False) as temporary:
+        temp_path = Path(temporary.name)
+        try:
+            json.dump(state, temporary, indent=2)
+            temporary.close()
+            temp_path.replace(state_path)
+        finally:
+            temp_path.unlink(missing_ok=True)
 
 
 def run_pip(python: Path, arguments: list[str]) -> None:
@@ -162,24 +176,30 @@ def remove_unused_torch_requirement(venv: Path) -> None:
         )
 
 
-def verify_imports(python: Path, profile: str) -> None:
-    names = ",".join(PROFILE_IMPORTS[profile])
-    script = (
-        "import importlib.util, sys; "
-        f"missing=[name for name in '{names}'.split(',') if importlib.util.find_spec(name) is None]; "
-        "print('missing backend modules: ' + ', '.join(missing), file=sys.stderr) if missing else None; "
-        "raise SystemExit(1 if missing else 0)"
+def verify_profiles(python: Path, profiles: set[str]) -> None:
+    modules = sorted({module for profile in profiles for module in PROFILE_IMPORTS[profile]})
+    subprocess.run(
+        [str(python), "-c", "import importlib, sys; [importlib.import_module(name) for name in sys.argv[1:]]", *modules],
+        check=True,
+        stdout=sys.stderr,
     )
-    subprocess.run([str(python), "-c", script], check=True)
+    subprocess.run([str(python), "-m", "pip", "check"], check=True, stdout=sys.stderr)
+
+
+def installed_profiles(venv: Path) -> set[str]:
+    profiles = read_state(venv).get("profiles", [])
+    if not isinstance(profiles, list):
+        return set()
+    return {name for name in profiles if isinstance(name, str) and name in PROFILE_PACKAGES}
 
 
 def status(venv: Path) -> dict:
     python = venv_python(venv)
-    state = read_state(venv)
+    profiles = sorted(installed_profiles(venv)) if python.is_file() else []
     return {
-        "isInstalled": python.is_file(),
+        "isInstalled": bool(profiles and python.is_file()),
         "pythonPath": str(python) if python.is_file() else None,
-        "profiles": state.get("profiles", []),
+        "profiles": profiles,
         "sizeBytes": directory_size(venv) if venv.exists() else 0,
         "venvPath": str(venv),
     }
@@ -187,9 +207,10 @@ def status(venv: Path) -> dict:
 
 def read_state(venv: Path) -> dict:
     try:
-        return json.loads((venv.parent / STATE_FILE).read_text(encoding="utf-8"))
+        state = json.loads((venv.parent / STATE_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    return state if isinstance(state, dict) else {}
 
 
 def venv_python(venv: Path) -> Path:

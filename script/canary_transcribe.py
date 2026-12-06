@@ -14,6 +14,8 @@ import librosa
 import mlx.core as mx
 import numpy as np
 
+from manage_models import remote_code_refusal
+
 
 CANARY_MODEL_ID = "speechllms/canary-speechlm-mlx"
 QWEN_BASE_MODEL_ID = "Qwen/Qwen3-1.7B"
@@ -129,6 +131,8 @@ def extract_mel(audio_path: str):
 
 
 def load_encoder(canary_dir: Path):
+    if refusal := remote_code_refusal(CANARY_MODEL_ID):
+        raise RuntimeError(refusal)
     _prepend_import_path(canary_dir)
     from model import CanaryModel, FastConformerEncoder
 

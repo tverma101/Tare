@@ -59,6 +59,7 @@ public enum ModelManagerError: Error, LocalizedError {
     case invalidResult
     case cacheInspectionFailed
     case operationFailed(modelName: String, action: String, detail: String?)
+    case remoteCodeOptInRequired(variable: String)
 
     public var errorDescription: String? {
         switch self {
@@ -72,6 +73,8 @@ public enum ModelManagerError: Error, LocalizedError {
             return "The model manager returned an invalid status. Its script may be an older version than this build of Tare."
         case .cacheInspectionFailed:
             return "Tare could not inspect the local model cache. Check the local Python backend, then choose Refresh again."
+        case .remoteCodeOptInRequired(let variable):
+            return "This model runs Python from its upstream repository. Review the repository before setting \(variable)=1, or choose another model."
         case .operationFailed(let modelName, let action, let detail):
             let sentence: String
             if action == "remove" {
@@ -206,11 +209,13 @@ public final class ModelManagerService {
     public func status(for modelIdentifier: String) async throws -> ModelStatus {
         guard pythonURL != nil else {
             let normalized = WhisperModelPreset.normalizedIdentifier(modelIdentifier)
+            let issue = WhisperModelPreset.preset(for: normalized)?.missingRemoteCodeOptIn
+                .map { ModelManagerError.remoteCodeOptInRequired(variable: $0) } ?? .pythonMissing
             return ModelStatus(
                 modelIdentifier: normalized,
                 isAvailable: false,
                 isUsable: false,
-                issueMessage: ModelManagerError.pythonMissing.localizedDescription,
+                issueMessage: issue.localizedDescription,
                 sizeBytes: 0,
                 cachePath: nil
             )
@@ -271,6 +276,9 @@ public final class ModelManagerService {
         }
 
         if installBackend {
+            if let variable = preset.missingRemoteCodeOptIn {
+                throw ModelManagerError.remoteCodeOptInRequired(variable: variable)
+            }
             try await ensureBackend(for: preset)
         }
 

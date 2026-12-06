@@ -16,6 +16,8 @@ from pathlib import Path
 # with import bytecode when a user runs the bridge directly.
 sys.dont_write_bytecode = True
 
+from manage_models import remote_code_refusal
+
 
 MOSS_MODEL_ID = "OpenMOSS-Team/MOSS-Transcribe-Diarize"
 CANARY_MODEL_ID = "speechllms/canary-speechlm-mlx"
@@ -50,6 +52,8 @@ def main() -> int:
 
     if is_canary_model(args.model):
         try:
+            if refusal := remote_code_refusal(CANARY_MODEL_ID):
+                raise RuntimeError(refusal)
             from canary_transcribe import transcribe_canary
 
             result = transcribe_canary(args, language)
@@ -276,11 +280,10 @@ def transcribe_parakeet(args, language):
     return payload
 
 
-def remote_code_execution_allowed() -> bool:
-    return os.environ.get("TARE_ALLOW_REMOTE_CODE", "").strip().lower() in {"1", "true", "yes"}
-
-
 def transcribe_moss(args, language):
+    if refusal := remote_code_refusal(MOSS_MODEL_ID):
+        raise RuntimeError(refusal)
+
     try:
         import torch
         from transformers import AutoModelForCausalLM, AutoProcessor
@@ -300,13 +303,6 @@ def transcribe_moss(args, language):
         raise RuntimeError(
             "MOSS supports recordings up to 90 minutes in one pass. "
             "Choose a Whisper model for automatic chunking or split this file first."
-        )
-
-    if not remote_code_execution_allowed():
-        raise RuntimeError(
-            "MOSS requires trust_remote_code=True, which executes repository-supplied Python code. "
-            "That execution is disabled by default. Only opt in after reviewing the upstream repository by "
-            "setting TARE_ALLOW_REMOTE_CODE=1, or choose a model that does not require remote code."
         )
 
     requested_device = str(args.device or "auto").strip().lower()

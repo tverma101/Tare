@@ -254,6 +254,7 @@ struct ModelsView: View {
     private func downloadModelRow(for preset: WhisperModelPreset) -> some View {
         let status = store.modelStatus(for: preset)
         let needsRepair = status?.isAvailable == true && status?.isUsable != true
+        let remoteCodeOptIn = preset.missingRemoteCodeOptIn
         let isActive = store.isActiveModel(preset)
         let isRequired = store.isRequiredModel(preset)
 
@@ -280,7 +281,11 @@ struct ModelsView: View {
                         .foregroundStyle(Palette.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if needsRepair {
+                if let variable = remoteCodeOptIn {
+                    Text(ModelManagerError.remoteCodeOptInRequired(variable: variable).localizedDescription)
+                        .font(.caption)
+                        .foregroundStyle(Palette.warning)
+                } else if needsRepair {
                     Text(status?.issueMessage ?? "Cached but not usable")
                         .font(.caption)
                         .foregroundStyle(Palette.warning)
@@ -294,12 +299,12 @@ struct ModelsView: View {
                     Button("Set Up Backend") {
                         Task { await store.repairModel(preset) }
                     }
-                    .disabled(store.modelOperation != nil || store.isRefreshingModels)
+                    .disabled(store.modelOperation != nil || store.isRefreshingModels || remoteCodeOptIn != nil)
                 } else {
                     Button("Re-download") {
                         Task { await store.downloadModel(preset) }
                     }
-                    .disabled(store.modelOperation != nil || store.isRefreshingModels)
+                    .disabled(store.modelOperation != nil || store.isRefreshingModels || remoteCodeOptIn != nil)
                     .help("Download the missing files again")
                 }
 
@@ -312,7 +317,7 @@ struct ModelsView: View {
                 Button("Download") {
                     Task { await store.downloadModel(preset) }
                 }
-                .disabled(store.modelOperation != nil || store.isRefreshingModels)
+                .disabled(store.modelOperation != nil || store.isRefreshingModels || remoteCodeOptIn != nil)
             }
         }
         .padding(.vertical, 4)

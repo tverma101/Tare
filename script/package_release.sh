@@ -5,7 +5,7 @@ MODE="${1:---all}"
 APP_NAME="Tare"
 BUNDLE_ID="com.tejas.Tare"
 MIN_SYSTEM_VERSION="14.0"
-VERSION="${TARE_VERSION:-0.1.14}"
+VERSION="${TARE_VERSION:-0.1.15}"
 
 resolve_signing_identity() {
   if [[ -n "${TARE_CODESIGN_IDENTITY:-}" ]]; then

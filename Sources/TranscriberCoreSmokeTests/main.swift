@@ -53,6 +53,7 @@ enum TranscriberCoreSmokeTests {
             try testTranscriptMergerBuildsOneContinuousTimeline()
             try await testTranscriptMergerExportsOneCombinedTranscript()
             try testTranscriptLinkerWritesCombinedManifestForEverySource()
+            try testCombinedFailureAndRetryKeepsGroupTogether()
             try testTranscriptDecodesWithoutSourceNames()
             print("TranscriberCoreSmokeTests exports passed")
             return
@@ -75,6 +76,7 @@ enum TranscriberCoreSmokeTests {
         try testTranscriptMergerBuildsOneContinuousTimeline()
         try await testTranscriptMergerExportsOneCombinedTranscript()
         try testTranscriptLinkerWritesCombinedManifestForEverySource()
+        try testCombinedFailureAndRetryKeepsGroupTogether()
         try testTranscriptDecodesWithoutSourceNames()
         try await testCaptionedVideoExportEmbedsSubtitleTrack()
         try await testAttachToSourceReplacesMKVWithEmbeddedSubtitleTrack()
@@ -1018,14 +1020,16 @@ enum TranscriberCoreSmokeTests {
             "PATH": "/usr/bin:/bin",
             "HOME": "/tmp/tare-home",
             "UNRELATED_API_TOKEN": "must-not-forward",
-            "TARE_ALLOW_REMOTE_CODE": "1"
+            "TARE_ALLOW_REMOTE_CODE": "1",
+            "TARE_ALLOW_CANARY_REMOTE_CODE": "1"
         ])
         try expect(environment["PYTHONUNBUFFERED"] == "1", "Whisper environment should run Python unbuffered.")
         try expect(environment["PATH"]?.contains("/opt/homebrew/bin") == true, "Whisper environment should include Homebrew ffmpeg path.")
         try expect(environment["PATH"]?.contains("/usr/bin:/bin") == true, "Whisper environment should preserve the existing PATH.")
         try expect(environment["HOME"] == "/tmp/tare-home", "Whisper environment should preserve HOME for caches.")
         try expect(environment["UNRELATED_API_TOKEN"] == nil, "Whisper environment must not forward unrelated secrets.")
-        try expect(environment["TARE_ALLOW_REMOTE_CODE"] == "1", "Explicit remote-code opt-in should survive the minimized environment.")
+        try expect(environment["TARE_ALLOW_REMOTE_CODE"] == "1", "Explicit MOSS remote-code opt-in should survive the minimized environment.")
+        try expect(environment["TARE_ALLOW_CANARY_REMOTE_CODE"] == "1", "Explicit Canary remote-code opt-in should survive the minimized environment.")
     }
 
     private static func testWhisperLanguageSelection() throws {
@@ -2069,6 +2073,68 @@ enum TranscriberCoreSmokeTests {
 
         let preferred = SupportedMedia.preferredMacCompatibleURLs(from: urls)
         try expect(preferred.map(\.lastPathComponent) == ["Clip.mp4", "OnlyMKV.mkv", "Other.m4a"], "Mac-compatible preference ordering is wrong.")
+    }
+
+    private static func testCombinedFailureAndRetryKeepsGroupTogether() throws {
+        let groupID = UUID()
+        let otherGroupID = UUID()
+        let finishedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        var a = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/a.mov"),
+            status: .transcribing,
+            progress: 0.4,
+            chunkProgress: ChunkProgress(completed: 1, total: 3),
+            groupID: groupID
+        )
+        var b = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/b.mov"),
+            status: .extractingAudio,
+            progress: 0.1,
+            groupID: groupID
+        )
+        var c = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/c.mov"),
+            status: .queued,
+            groupID: groupID
+        )
+        let d = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/d.mov"),
+            status: .failed,
+            groupID: otherGroupID
+        )
+        let e = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/e.mov"),
+            status: .completed,
+            groupID: groupID
+        )
+        let solo = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/solo.mov"),
+            status: .failed
+        )
+        let orderedIDs = [a.id, b.id, c.id]
+        for job in [a, b, c] {
+            var mutable = job
+            mutable.finishCombinedPartAfterFailure(
+                failedID: b.id,
+                message: "fixture failure",
+                at: finishedAt
+            )
+            if mutable.id == a.id { a = mutable }
+            if mutable.id == b.id { b = mutable }
+            if mutable.id == c.id { c = mutable }
+        }
+
+        try expect(a.status == .cancelled && b.status == .failed && c.status == .cancelled, "Combined failure should fail only the causing part and cancel the rest.")
+        try expect(b.errorMessage == "fixture failure", "Failed combined part should keep the original error.")
+        try expect(a.errorMessage == "Cancelled because another file in this combined transcript failed", "Cancelled combined parts should explain the group failure.")
+        try expect(a.completedAt == finishedAt && b.completedAt == finishedAt && c.completedAt == finishedAt, "Combined terminal states should share the failure completion time.")
+        try expect(a.chunkProgress == nil, "Combined failure should clear in-flight chunk progress.")
+
+        let jobs = [a, b, c, d, e, solo]
+        try expect(TranscriptionJob.retryIDs(in: jobs, selecting: b.id) == orderedIDs, "Retrying the failed member should restore exactly its retryable group in queue order.")
+        try expect(TranscriptionJob.retryIDs(in: jobs, selecting: a.id) == orderedIDs, "Retrying a cancelled member should restore exactly its retryable group in queue order.")
+        try expect(TranscriptionJob.retryIDs(in: jobs, selecting: e.id).isEmpty, "Completed grouped work should not be retryable.")
+        try expect(TranscriptionJob.retryIDs(in: jobs, selecting: solo.id) == [solo.id], "A failed ungrouped job should retry alone.")
     }
 
     private static func testTranscriptMergerBuildsOneContinuousTimeline() throws {

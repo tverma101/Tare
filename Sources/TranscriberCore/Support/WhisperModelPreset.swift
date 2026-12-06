@@ -33,6 +33,18 @@ public struct WhisperModelPreset: Identifiable, Hashable, Sendable {
         !isCloud
     }
 
+    public var missingRemoteCodeOptIn: String? {
+        let variable: String
+        switch backend {
+        case .canary: variable = "TARE_ALLOW_CANARY_REMOTE_CODE"
+        case .moss: variable = "TARE_ALLOW_REMOTE_CODE"
+        default: return nil
+        }
+        let optIn = ProcessInfo.processInfo.environment[variable] ?? ""
+        return ["1", "true", "yes"].contains(optIn.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            ? nil : variable
+    }
+
     public init(
         id: String,
         displayName: String,

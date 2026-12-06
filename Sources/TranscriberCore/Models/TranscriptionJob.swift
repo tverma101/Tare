@@ -18,6 +18,10 @@ public enum JobStatus: String, CaseIterable, Codable, Hashable {
         }
     }
 
+    package var isRetryable: Bool {
+        self == .failed || self == .cancelled
+    }
+
     public var displayName: String {
         switch self {
         case .queued:
@@ -103,5 +107,19 @@ public struct TranscriptionJob: Identifiable, Hashable {
 
     public var fileExtension: String {
         sourceURL.pathExtension.uppercased()
+    }
+
+    package mutating func finishCombinedPartAfterFailure(failedID: ID, message: String, at date: Date) {
+        let wasFailure = id == failedID
+        status = wasFailure ? .failed : .cancelled
+        chunkProgress = nil
+        errorMessage = wasFailure ? message : "Cancelled because another file in this combined transcript failed"
+        completedAt = date
+    }
+
+    package static func retryIDs(in jobs: [Self], selecting id: ID) -> [ID] {
+        guard let selected = jobs.first(where: { $0.id == id }), selected.status.isRetryable else { return [] }
+        guard let groupID = selected.groupID else { return [id] }
+        return jobs.filter { $0.groupID == groupID && $0.status.isRetryable }.map(\.id)
     }
 }

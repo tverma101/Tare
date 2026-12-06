@@ -1,13 +1,13 @@
 # Local models and backends
 
-Tare separates three things that older builds mixed together:
+Tare separates four things that older builds mixed together:
 
 1. the small macOS app and Python adapter scripts;
-2. pinned private Python and ffmpeg runtimes under `~/Library/Application Support/Tare/runtime`;
+2. private Python and ffmpeg runtimes under `~/Library/Application Support/Tare/runtime`;
 3. the Python backend packages needed by a selected model family;
 4. model weights in the user's Hugging Face cache.
 
-Release artifacts contain only the first item. Users do not install Homebrew, Python, or ffmpeg. On first use Tare downloads the pinned runtimes automatically, verifies their SHA-256 checksums, and keeps them outside the app. Backend packages install under `~/Library/Application Support/Tare/.venv` the first time a user downloads or repairs a model that needs them. Model weights stay in the Hugging Face cache and can be removed from the Models tab.
+Release artifacts contain only the first item. Users do not install Homebrew, Python, or ffmpeg. On first use Tare downloads the runtime archives automatically, verifies their SHA-256 checksums, and keeps them outside the app. Backend packages install under `~/Library/Application Support/Tare/.venv` the first time a user downloads or repairs a model that needs them. Model weights stay in the Hugging Face cache and can be removed from the Models tab.
 
 ## Recommended first install
 
@@ -22,8 +22,8 @@ Parakeet v3 (`mlx-community/parakeet-tdt-0.6b-v3`) is the default because it is 
 | `whisper` | MLX Whisper models | About 536 MB including the shared core because word timestamps need Numba/SciPy; the unused PyTorch dependency is deliberately omitted. |
 | `mlx-audio` | Qwen3-ASR, Cohere, realtime Voxtral, Voxtral Small | Installed from the pinned upstream `mlx-audio` commit. |
 | `voxtral` | Voxtral Mini 3B 8-bit dense encoder | Uses pinned `mlx-voxtral`. |
-| `canary` | Canary-Qwen | Experimental and memory-intensive. |
 | `moss` | MOSS-Diarize | Large Transformers/PyTorch profile; requires explicit remote-code opt-in. |
+| `canary` | Canary-Qwen | Executes cached upstream encoder Python; requires explicit remote-code opt-in. |
 
 For development, install one profile explicitly:
 
@@ -41,7 +41,7 @@ The script writes to the repository `.venv` by default. Set `TARE_BACKEND_VENV` 
 - Voxtral Mini 3B 8-bit: approximately 6.02 GB, split into memory-safe passes for 16 GB Apple Silicon Macs; no word timestamps.
 - Canary-Qwen: experimental full-precision combined model. It needs about 13.3 GiB in one Metal buffer and is not runnable on Macs whose Metal limit is lower, even when fully cached.
 - Voxtral Small 24B, Cohere Transcribe 2B, full-precision Qwen3-ASR, Whisper Large v3, and other large presets trade memory/storage for quality or compatibility.
-- MOSS-Diarize 0.9B provides speaker-aware long-form transcription but uses Transformers `trust_remote_code=True`. Tare blocks it unless `TARE_ALLOW_REMOTE_CODE=1` is set deliberately.
+- MOSS-Diarize 0.9B uses Transformers `trust_remote_code=True`, and Canary executes cached encoder Python from its model repository. Tare blocks both unless MOSS's `TARE_ALLOW_REMOTE_CODE=1` or Canary's `TARE_ALLOW_CANARY_REMOTE_CODE=1` is set deliberately after reviewing upstream; the independent consents are off by default. Mutable downloaded model code is not trusted or checksum-pinned; Canary snapshots remain mutable under informed opt-in.
 
 The Models tab shows only usable cached models in the main picker. The collapsed catalog handles first download, incomplete-cache repair, and backend installation. The active model cannot be removed.
 

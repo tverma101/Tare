@@ -8,7 +8,7 @@ If installation still fails, remove that `.venv` directory and retry so a partia
 
 ## A cached model is shown as unusable
 
-Open Models and read the message on the model row. Common causes are an incomplete Hugging Face snapshot, a missing backend profile, or a device memory limit. Use **Repair installation** when offered. If the snapshot itself is incomplete, remove it and download again.
+Open Models and read the message on the model row. Common causes are an incomplete Hugging Face snapshot, a missing backend profile, or a device memory limit. Use **Set Up Backend** when offered. If the snapshot itself is incomplete, remove it and download again.
 
 Canary-Qwen can be completely cached but still unusable on a 16 GB Mac because its full-precision load exceeds the available Metal buffer limit. Use Parakeet v3 or Qwen3-ASR 1.7B 6-bit instead.
 
@@ -25,9 +25,9 @@ Confirm these items:
 
 Verify the key in the Cloud tab and check the Google Cloud project's quota. Multiple keys are failover only; keys from the same project do not multiply quota. Long recordings can consume many sequential requests and large audio-token budgets.
 
-## MOSS-Diarize is blocked
+## MOSS-Diarize or Canary is blocked
 
-This is intentional. MOSS requires Transformers `trust_remote_code=True`, which executes repository-supplied Python code. Review the upstream repository and set `TARE_ALLOW_REMOTE_CODE=1` only if you accept that risk, or choose another local model.
+This is intentional. MOSS requires Transformers `trust_remote_code=True`, and Canary executes cached Python supplied by its upstream model repository. Review the upstream repositories before opting in: MOSS uses `TARE_ALLOW_REMOTE_CODE=1`; Canary uses `TARE_ALLOW_CANARY_REMOTE_CODE=1`. They are independent and off by default; alternatively, choose another local model. Downloaded mutable model code is not treated as trusted or checksum-pinned; Canary snapshots remain mutable under explicit informed opt-in.
 
 ## Quick Actions do nothing
 

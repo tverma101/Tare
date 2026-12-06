@@ -18,7 +18,7 @@ Requirements:
 
 - macOS 14 or newer.
 - Apple Silicon for local MLX transcription. Intel Macs can use the cloud path, subject to provider support.
-- An internet connection for the first backend/model setup. Tare downloads its own pinned Python and ffmpeg runtimes automatically; users do not need Homebrew, Python, or ffmpeg preinstalled.
+- An internet connection for the first backend/model setup. Tare downloads its own Python and ffmpeg runtime archives automatically; users do not need Homebrew, Python, or ffmpeg preinstalled.
 
 Install the release DMG when one is available, or build locally:
 
@@ -54,7 +54,7 @@ See:
 - Gemini transcription uploads audio chunks to Google only after the user selects the cloud model and configures an API key.
 - API keys are stored in the macOS Keychain, not in preferences, transcript files, logs, or release artifacts.
 - Backend subprocesses use a minimized environment so unrelated parent-process secrets are not forwarded.
-- MOSS-Diarize requires Transformers remote-code execution and is disabled unless explicitly enabled. See [SECURITY.md](SECURITY.md).
+- MOSS-Diarize and Canary consume Python supplied by their upstream model repositories. Each is blocked by default unless its own independent opt-in is enabled after review. See [SECURITY.md](SECURITY.md).
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 

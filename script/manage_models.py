@@ -5,6 +5,7 @@
 import argparse
 import json
 import importlib.util
+import os
 import sys
 from types import SimpleNamespace
 
@@ -53,6 +54,21 @@ CANARY_REQUIRED_FILES = (
     "mlx_canary_encoder.safetensors",
     "mlx_canary_llm.safetensors",
 )
+REMOTE_CODE_OPT_INS = {
+    CANARY_MODEL_ID.casefold(): "TARE_ALLOW_CANARY_REMOTE_CODE",
+    MOSS_MODEL_ID.casefold(): "TARE_ALLOW_REMOTE_CODE",
+}
+
+
+def remote_code_refusal(model: str) -> str | None:
+    variable = REMOTE_CODE_OPT_INS.get(model.strip().casefold())
+    if variable is None or os.environ.get(variable, "").strip().lower() in {"1", "true", "yes"}:
+        return None
+    return (
+        "This model executes Python from its upstream model repository. "
+        f"Review the repository and explicitly set {variable}=1 to opt in, "
+        "or choose a model that does not execute repository code."
+    )
 
 
 def main() -> int:
@@ -69,6 +85,8 @@ def main() -> int:
         elif args.action == "status":
             result = status_for(args.model)
         elif args.action in {"download", "install"}:
+            if refusal := remote_code_refusal(args.model):
+                raise RuntimeError(refusal)
             from huggingface_hub import snapshot_download
 
             snapshot_download(repo_id=args.model)
@@ -132,6 +150,8 @@ def status_for(model: str, cache_info=None) -> dict:
 
 
 def usability_for(model: str, snapshot_path, cache_info=None) -> tuple[bool, str | None]:
+    if refusal := remote_code_refusal(model):
+        return False, refusal
     if not snapshot_path:
         return False, None
     if model == CANARY_MODEL_ID:

@@ -356,6 +356,7 @@ public final class WhisperTranscriptionService {
             "HF_HUB_OFFLINE",
             "HF_TOKEN",
             "TARE_ALLOW_REMOTE_CODE",
+            "TARE_ALLOW_CANARY_REMOTE_CODE",
             "TARE_CHUNK_SECONDS",
             "TARE_MOSS_DEVICE",
             "TARE_MOSS_DTYPE",
