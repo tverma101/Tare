@@ -31,7 +31,7 @@ def transcribe_voxtral(args, language):
         from mlx_voxtral import VoxtralProcessor, load_voxtral_model
     except Exception as exc:
         raise RuntimeError(
-            "Voxtral dependencies are missing. Run script/setup_transcription_backend.sh."
+            "Voxtral dependencies are missing. Open Tare's Models tab and download or repair the selected model backend."
         ) from exc
 
     duration = media_duration(args.audio)
@@ -192,23 +192,20 @@ def normalize_token(token):
 
 
 def media_duration(path):
-    ffprobe = resolve_executable("ffprobe")
-    if ffprobe is None:
+    ffmpeg = resolve_executable("ffmpeg")
+    if ffmpeg is None:
         return 0.0
-    try:
-        output = subprocess.check_output(
-            [
-                ffprobe,
-                "-v", "error",
-                "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1",
-                path,
-            ],
-            text=True,
-        )
-        return max(0.0, float(output.strip() or "0"))
-    except (OSError, subprocess.CalledProcessError, ValueError):
+    result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-nostdin", "-i", str(path), "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    match = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr)
+    if not match:
         return 0.0
+    hours, minutes, seconds = (float(part) for part in match.groups())
+    return max(0.0, hours * 3600 + minutes * 60 + seconds)
 
 
 def extract_chunk(source, destination, start, duration):

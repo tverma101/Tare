@@ -5,6 +5,7 @@ import gc
 import json
 import math
 import os
+import re
 import subprocess
 import shutil
 import sys
@@ -14,6 +15,8 @@ from pathlib import Path
 # These helpers are copied into the signed app bundle. Never mutate that bundle
 # with import bytecode when a user runs the bridge directly.
 sys.dont_write_bytecode = True
+
+from manage_models import remote_code_refusal
 
 
 MOSS_MODEL_ID = "OpenMOSS-Team/MOSS-Transcribe-Diarize"
@@ -34,7 +37,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Transcribe audio locally with MLX Whisper, Parakeet v3, or MOSS-Diarize.")
     parser.add_argument("--audio", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--model", default="mlx-community/whisper-base-mlx")
+    parser.add_argument("--model", default=PARAKEET_MODEL_ID)
     parser.add_argument("--language")
     parser.add_argument("--chunk-seconds", type=int, default=default_chunk_seconds())
     parser.add_argument("--chunk-workers", type=int, default=int(os.environ.get("TARE_CHUNK_WORKERS", "1") or "1"))
@@ -49,6 +52,8 @@ def main() -> int:
 
     if is_canary_model(args.model):
         try:
+            if refusal := remote_code_refusal(CANARY_MODEL_ID):
+                raise RuntimeError(refusal)
             from canary_transcribe import transcribe_canary
 
             result = transcribe_canary(args, language)
@@ -152,7 +157,7 @@ def transcribe_mlx_audio(args, language):
         from mlx_audio.stt import load
     except Exception as exc:
         raise RuntimeError(
-            "MLX-Audio dependencies are missing. Run script/setup_transcription_backend.sh."
+            "MLX-Audio dependencies are missing. Open Tare's Models tab and download or repair the selected model backend."
         ) from exc
 
     print(f"MLX-Audio: loading {args.model}", file=sys.stderr, flush=True)
@@ -214,7 +219,7 @@ def transcribe_parakeet(args, language):
         from parakeet_mlx import from_pretrained
     except Exception as exc:
         raise RuntimeError(
-            "Parakeet dependencies are missing. Run script/setup_transcription_backend.sh."
+            "Parakeet dependencies are missing. Open Tare's Models tab and download or repair the selected model backend."
         ) from exc
 
     chunk_duration = env_int("TARE_PARAKEET_CHUNK_SECONDS", None, 120)
@@ -276,6 +281,9 @@ def transcribe_parakeet(args, language):
 
 
 def transcribe_moss(args, language):
+    if refusal := remote_code_refusal(MOSS_MODEL_ID):
+        raise RuntimeError(refusal)
+
     try:
         import torch
         from transformers import AutoModelForCausalLM, AutoProcessor
@@ -287,7 +295,7 @@ def transcribe_moss(args, language):
         )
     except Exception as exc:
         raise RuntimeError(
-            "MOSS dependencies are missing. Run script/setup_transcription_backend.sh."
+            "MOSS dependencies are missing. Open Tare's Models tab and download or repair the selected model backend."
         ) from exc
 
     duration = media_duration(args.audio)
@@ -571,21 +579,21 @@ def payload_from_segments(segments, language):
 
 
 def media_duration(path):
-    ffprobe = shutil.which("ffprobe") or "/opt/homebrew/bin/ffprobe"
-    if not os.path.exists(ffprobe):
+    ffmpeg = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+    if not os.path.exists(ffmpeg) and shutil.which("ffmpeg") is None:
         return 0.0
 
-    output = subprocess.check_output(
-        [
-            ffprobe,
-            "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
-            path,
-        ],
+    result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-nostdin", "-i", str(path), "-f", "null", "-"],
+        capture_output=True,
         text=True,
+        check=False,
     )
-    return max(0.0, float(output.strip() or "0"))
+    match = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr)
+    if not match:
+        return 0.0
+    hours, minutes, seconds = (float(part) for part in match.groups())
+    return max(0.0, hours * 3600 + minutes * 60 + seconds)
 
 
 def extract_chunk(source, destination, start, duration):
@@ -593,6 +601,7 @@ def extract_chunk(source, destination, start, duration):
     subprocess.run(
         [
             ffmpeg,
+            "-nostdin",
             "-hide_banner",
             "-loglevel", "error",
             "-y",
@@ -605,6 +614,7 @@ def extract_chunk(source, destination, start, duration):
             "-c:a", "pcm_s16le",
             str(destination),
         ],
+        stdin=subprocess.DEVNULL,
         check=True,
     )
 
@@ -638,7 +648,7 @@ def ensure_ffmpeg_on_path() -> None:
             os.environ["PATH"] = directory if not existing_path else f"{directory}:{existing_path}"
             return
 
-    print("ffmpeg was not found. Install it with Homebrew or add it to PATH.", file=sys.stderr)
+    print("ffmpeg was not found. Start transcription through Tare so it can prepare its private ffmpeg runtime, or add ffmpeg to PATH.", file=sys.stderr)
 
 
 def default_chunk_seconds() -> int:

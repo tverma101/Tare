@@ -5,7 +5,7 @@ MODE="${1:---all}"
 APP_NAME="Tare"
 BUNDLE_ID="com.tejas.Tare"
 MIN_SYSTEM_VERSION="14.0"
-VERSION="${TARE_VERSION:-0.1.5}"
+VERSION="${TARE_VERSION:-0.1.15}"
 
 resolve_signing_identity() {
   if [[ -n "${TARE_CODESIGN_IDENTITY:-}" ]]; then
@@ -41,7 +41,6 @@ esac
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
-SOURCE_PYTHON="$ROOT_DIR/.venv/bin/python"
 INSTALL_PATH="/Applications/Tare.app"
 LEGACY_INSTALL_PATH="/Applications/LocalVideoTranscriber.app"
 USER_TRASH_DIR="${HOME}/.Trash"
@@ -77,40 +76,39 @@ trap cleanup EXIT
 
 cd "$ROOT_DIR"
 
-require_backend() {
-  if [[ ! -x "$SOURCE_PYTHON" ]]; then
-    echo "Release packaging requires a complete backend at $SOURCE_PYTHON." >&2
-    echo "Run ./script/setup_transcription_backend.sh, then retry." >&2
+validate_backend_installer() {
+  # Release builds deliberately stay small: Python dependencies and model
+  # weights are downloaded on demand after installation instead of being
+  # baked into Tare.app. Packaging therefore validates only the bootstrapper.
+  local validation_python=""
+  for candidate in \
+    "$(command -v python3 2>/dev/null || true)" \
+    /opt/homebrew/bin/python3.13 \
+    /opt/homebrew/bin/python3.12 \
+    /opt/homebrew/bin/python3.11 \
+    /usr/local/bin/python3.13 \
+    /usr/local/bin/python3.12 \
+    /usr/local/bin/python3.11 \
+    /usr/bin/python3
+  do
+    if [[ -x "$candidate" ]]; then
+      validation_python="$candidate"
+      break
+    fi
+  done
+
+  if [[ -z "$validation_python" ]]; then
+    echo "Python 3 is required to validate the backend installer." >&2
     exit 1
   fi
 
-  if ! env PYTHONDONTWRITEBYTECODE=1 "$SOURCE_PYTHON" - <<'PY'
-import importlib.util
-import sys
-
-required = (
-    "huggingface_hub",
-    "mlx",
-    "mlx_audio",
-    "mlx_lm",
-    "mlx_voxtral",
-    "mlx_whisper",
-    "parakeet_mlx",
-    "librosa",
-    "numpy",
-    "torch",
-    "transformers",
-    "moss_transcribe_diarize",
-)
-missing = [name for name in required if importlib.util.find_spec(name) is None]
-if missing:
-    print("missing backend modules: " + ", ".join(missing), file=sys.stderr)
-    raise SystemExit(1)
-PY
-  then
-    echo "The local backend is incomplete; refusing to create a distributable." >&2
-    exit 1
-  fi
+  "$validation_python" -m py_compile \
+    "$ROOT_DIR/script/backend_environment.py" \
+    "$ROOT_DIR/script/mlx_transcribe.py" \
+    "$ROOT_DIR/script/canary_transcribe.py" \
+    "$ROOT_DIR/script/voxtral_transcribe.py" \
+    "$ROOT_DIR/script/manage_models.py" \
+    "$ROOT_DIR/script/clean_names.py"
 }
 
 build_bundle() {
@@ -124,16 +122,9 @@ build_bundle() {
   cp "$ROOT_DIR/script/canary_transcribe.py" "$STAGED_RESOURCES/canary_transcribe.py"
   cp "$ROOT_DIR/script/voxtral_transcribe.py" "$STAGED_RESOURCES/voxtral_transcribe.py"
   cp "$ROOT_DIR/script/manage_models.py" "$STAGED_RESOURCES/manage_models.py"
+  cp "$ROOT_DIR/script/backend_environment.py" "$STAGED_RESOURCES/backend_environment.py"
+  cp "$ROOT_DIR/script/clean_names.py" "$STAGED_RESOURCES/clean_names.py"
   cp "$ROOT_DIR/Assets/Tare.icns" "$STAGED_RESOURCES/Tare.icns"
-
-  ditto "$ROOT_DIR/.venv" "$STAGED_RESOURCES/.venv"
-  local bundled_python="$STAGED_RESOURCES/.venv/bin/python3.11"
-  if [[ -L "$bundled_python" ]]; then
-    local resolved_python
-    resolved_python="$("$SOURCE_PYTHON" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$ROOT_DIR/.venv/bin/python3.11")"
-    rm "$bundled_python"
-    cp "$resolved_python" "$bundled_python"
-  fi
 
   chmod +x "$STAGED_BINARY"
 
@@ -197,6 +188,10 @@ PLIST
 
 verify_bundle() {
   /usr/bin/codesign --verify --deep --strict "$STAGED_APP"
+  if [[ -e "$STAGED_RESOURCES/.venv" || -e "$STAGED_RESOURCES/runtime" ]]; then
+    echo "Refusing to ship a runtime inside Tare.app." >&2
+    exit 1
+  fi
   if find "$STAGED_APP" -type f \( -name '*.safetensors' -o -name '*.gguf' -o \( -name '*.bin' -a -size +32M \) \) -print -quit | grep -q .; then
     echo "Refusing to ship model weights inside Tare.app." >&2
     exit 1
@@ -217,7 +212,7 @@ create_dmg() {
     -ov \
     -format UDZO \
     "$DMG_PATH"
-  shasum -a 256 "$DMG_PATH" >"$CHECKSUM_PATH"
+  (cd "$DIST_DIR" && shasum -a 256 "$(basename "$DMG_PATH")") >"$CHECKSUM_PATH"
   hdiutil verify "$DMG_PATH" 2>&1
 }
 
@@ -278,7 +273,7 @@ quarantine_legacy_dist_artifacts() {
   fi
 }
 
-require_backend
+validate_backend_installer
 build_bundle
 verify_bundle
 quarantine_legacy_dist_artifacts

@@ -10,7 +10,7 @@ public enum AudioLyricsEmbedderError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .ffmpegMissing:
-            return "ffmpeg was not found. Install it with Homebrew or add it to /opt/homebrew/bin/ffmpeg."
+            return "Tare could not prepare its private ffmpeg runtime. Check the network connection and retry."
         case .emptyLyrics:
             return "No lyrics were available to embed in the audio file."
         case .unsupportedSourceContainer(let fileExtension):

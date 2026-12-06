@@ -13,7 +13,7 @@ public enum WhisperTranscriptionError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .pythonMissing:
-            return "The local transcription Python environment was not found. Run script/setup_transcription_backend.sh."
+            return "The local transcription backend is not installed. Open Models and download a local model; Tare installs the small backend it needs on demand."
         case .scriptMissing:
             return "The local transcription bridge script is missing from the app bundle."
         case .emptyResult:
@@ -57,6 +57,18 @@ public final class WhisperTranscriptionService {
         self.scriptURL = resolvedScriptURL
     }
 
+    /// Progress reported while a local transcription runs.
+    public struct Progress: Sendable {
+        public let completedChunks: Int
+        public let totalChunks: Int
+        public let phase: String
+
+        public var fraction: Double {
+            guard totalChunks > 0 else { return 0 }
+            return Double(completedChunks) / Double(totalChunks)
+        }
+    }
+
     public func transcribe(
         audioURL: URL,
         sourceName: String,
@@ -64,7 +76,8 @@ public final class WhisperTranscriptionService {
         modelIdentifier: String,
         chunkSeconds: Int = 0,
         chunkWorkerCount: Int = 1,
-        wordTimestamps: Bool = false
+        wordTimestamps: Bool = false,
+        progress: (@Sendable (Progress) -> Void)? = nil
     ) async throws -> Transcript {
         let resultURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("Tare", isDirectory: true)
@@ -99,12 +112,21 @@ public final class WhisperTranscriptionService {
             arguments.append("--word-timestamps")
         }
 
+        var environment = Self.transcriptionEnvironment()
+        // Transcription must use the model already approved through the
+        // Models tab; it must not turn a batch into an implicit multi-GB download.
+        environment["HF_HUB_OFFLINE"] = "1"
+
         do {
             _ = try await runner.run(
                 executableURL: pythonURL,
                 arguments: arguments,
-                environment: Self.transcriptionEnvironment(),
-                forwardOutput: true
+                environment: environment,
+                forwardOutput: true,
+                inheritEnvironment: false,
+                onStandardError: { line in
+                    Self.emitProgress(from: line, progress: progress)
+                }
             )
         } catch {
             throw Self.userFacingError(error, modelIdentifier: modelIdentifier)
@@ -153,26 +175,60 @@ public final class WhisperTranscriptionService {
         )
     }
 
+    /// Extracts `i` and `N` from a `Finished chunk i/N (P%)` line.
+    ///
+    /// The counts are read as whole numbers, not as loose digit characters,
+    /// because the line also carries a percentage and a two-digit index:
+    /// `Finished chunk 12/12 (100%)` contains seven digits, and taking the
+    /// first two would report 1 of 2.
+    public static func parseChunkProgressLine(_ line: String) -> (completed: Int, total: Int)? {
+        let prefix = "Finished chunk "
+        guard line.hasPrefix(prefix) else { return nil }
+
+        let counts = line.dropFirst(prefix.count)
+            .prefix { !$0.isWhitespace }
+            .split(separator: "/", omittingEmptySubsequences: false)
+
+        guard counts.count == 2,
+              let completed = Int(counts[0]),
+              let total = Int(counts[1]),
+              total > 0,
+              // A malformed line must not rewind the bar or report a fraction
+              // above one.
+              completed >= 0,
+              completed <= total else { return nil }
+
+        return (completed, total)
+    }
+
+    private static func emitProgress(from line: String, progress: (@Sendable (Progress) -> Void)?) {
+        guard let progress else { return }
+
+        if let parsed = parseChunkProgressLine(line) {
+            progress(Progress(
+                completedChunks: parsed.completed,
+                totalChunks: parsed.total,
+                phase: parsed.total > 1
+                    ? "Transcribing chunk \(parsed.completed) of \(parsed.total)"
+                    : "Transcribing"
+            ))
+            return
+        }
+
+        if line.hasPrefix("MLX-Audio: loading ") {
+            let model = line.replacingOccurrences(of: "MLX-Audio: loading ", with: "")
+            progress(Progress(completedChunks: 0, totalChunks: 0, phase: "Loading \(model)"))
+        }
+    }
+
     public static func resolvePythonURL() -> URL? {
         let environment = ProcessInfo.processInfo.environment
         if let path = environment["TARE_PYTHON"], FileManager.default.isExecutableFile(atPath: path) {
             return URL(fileURLWithPath: path)
         }
 
-        if let applicationSupportDirectory = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first {
-            let installedPython = applicationSupportDirectory
-                .appendingPathComponent("Tare/.venv/bin/python")
-            if FileManager.default.isExecutableFile(atPath: installedPython.path) {
-                return installedPython
-            }
-        }
-
-        if let bundledPython = Bundle.main.resourceURL?.appendingPathComponent(".venv/bin/python"),
-           FileManager.default.isExecutableFile(atPath: bundledPython.path) {
-            return bundledPython
+        if let installedPython = BackendEnvironmentService.installedPythonURL() {
+            return installedPython
         }
 
         return candidateRootURLs()
@@ -243,7 +299,7 @@ public final class WhisperTranscriptionService {
             .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    private static func candidateRootURLs() -> [URL] {
+    public static func candidateRootURLs() -> [URL] {
         var urls: [URL] = []
         let currentDirectoryURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         urls.append(currentDirectoryURL)
@@ -264,7 +320,17 @@ public final class WhisperTranscriptionService {
     public static func transcriptionEnvironment(
         processEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: String] {
-        let fallbackPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        let applicationSupportURL: URL
+        if let runtimeRoot = processEnvironment["TARE_RUNTIME_ROOT"], !runtimeRoot.isEmpty {
+            applicationSupportURL = URL(fileURLWithPath: runtimeRoot, isDirectory: true)
+        } else {
+            applicationSupportURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        }
+        let managedFFmpegBin = applicationSupportURL
+            .appendingPathComponent("Tare/runtime/ffmpeg/bin")
+            .path
+        let fallbackPath = "\(managedFFmpegBin):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         var environment = [
             "PYTHONUNBUFFERED": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -273,6 +339,38 @@ public final class WhisperTranscriptionService {
 
         if let existingPath = processEnvironment["PATH"], !existingPath.isEmpty {
             environment["PATH"] = "\(fallbackPath):\(existingPath)"
+        }
+
+        // Keep backend subprocesses on a deliberately small environment. In
+        // particular, unrelated API tokens in the parent process are not
+        // forwarded to model adapters or pip. The keys below are required for
+        // caches, temporary files, Python/pip TLS, and explicit user opt-ins.
+        let allowedKeys = [
+            "HOME",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "SSL_CERT_FILE",
+            "HF_HOME",
+            "HF_HUB_CACHE",
+            "HF_HUB_OFFLINE",
+            "HF_TOKEN",
+            "TARE_ALLOW_REMOTE_CODE",
+            "TARE_ALLOW_CANARY_REMOTE_CODE",
+            "TARE_CHUNK_SECONDS",
+            "TARE_MOSS_DEVICE",
+            "TARE_MOSS_DTYPE",
+            "TARE_MOSS_MAX_LENGTH",
+            "TARE_MOSS_MAX_NEW_TOKENS",
+            "TARE_MLX_CACHE_MB",
+            "TARE_PARAKEET_CHUNK_SECONDS",
+            "TARE_VOXTRAL_CHUNK_SECONDS",
+            "TARE_VOXTRAL_MAX_NEW_TOKENS"
+        ]
+        for key in allowedKeys {
+            if let value = processEnvironment[key], !value.isEmpty {
+                environment[key] = value
+            }
         }
 
         return environment

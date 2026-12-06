@@ -1,6 +1,6 @@
 import Foundation
 
-public struct TranscriptWord: Codable, Hashable, Identifiable {
+public struct TranscriptWord: Codable, Hashable, Identifiable, Sendable {
     public var id: UUID
     public var index: Int
     public var startTime: TimeInterval
@@ -29,7 +29,7 @@ public struct TranscriptWord: Codable, Hashable, Identifiable {
     }
 }
 
-public struct TranscriptSegment: Codable, Hashable, Identifiable {
+public struct TranscriptSegment: Codable, Hashable, Identifiable, Sendable {
     public var id: UUID
     public var index: Int
     public var startTime: TimeInterval
@@ -82,24 +82,50 @@ public struct TranscriptSegment: Codable, Hashable, Identifiable {
     }
 }
 
-public struct Transcript: Codable, Hashable {
+public struct Transcript: Codable, Hashable, Sendable {
     public var sourceName: String
     public var createdAt: Date
     public var localeIdentifier: String
     public var fullText: String
     public var segments: [TranscriptSegment]
+    /// Every source this transcript covers, in the order they were combined.
+    /// Empty for a single-source transcript, which is named by `sourceName`.
+    public var sourceNames: [String]
 
     public init(
         sourceName: String,
         createdAt: Date = Date(),
         localeIdentifier: String,
         fullText: String,
-        segments: [TranscriptSegment]
+        segments: [TranscriptSegment],
+        sourceNames: [String] = []
     ) {
         self.sourceName = sourceName
         self.createdAt = createdAt
         self.localeIdentifier = localeIdentifier
         self.fullText = fullText
         self.segments = segments
+        self.sourceNames = sourceNames
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sourceName
+        case createdAt
+        case localeIdentifier
+        case fullText
+        case segments
+        case sourceNames
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sourceName = try container.decode(String.self, forKey: .sourceName)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        localeIdentifier = try container.decode(String.self, forKey: .localeIdentifier)
+        fullText = try container.decode(String.self, forKey: .fullText)
+        segments = try container.decode([TranscriptSegment].self, forKey: .segments)
+        // Optional so transcripts written before combined transcripts existed
+        // still decode.
+        sourceNames = try container.decodeIfPresent([String].self, forKey: .sourceNames) ?? []
     }
 }

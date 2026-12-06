@@ -5,7 +5,9 @@
 import argparse
 import json
 import importlib.util
+import os
 import sys
+from types import SimpleNamespace
 
 
 MLX_AUDIO_MODEL_IDS = {
@@ -39,6 +41,8 @@ VOXTRAL_REQUIRED_FILES = (
     "preprocessor_config.json",
     "tekken.json",
 )
+PARAKEET_MODEL_ID = "mlx-community/parakeet-tdt-0.6b-v3"
+MOSS_MODEL_ID = "OpenMOSS-Team/MOSS-Transcribe-Diarize"
 CANARY_MODEL_ID = "speechllms/canary-speechlm-mlx"
 CANARY_BASE_MODEL_ID = "Qwen/Qwen3-1.7B"
 CANARY_MINIMUM_METAL_BUFFER_BYTES = 14_246_936_576
@@ -50,6 +54,21 @@ CANARY_REQUIRED_FILES = (
     "mlx_canary_encoder.safetensors",
     "mlx_canary_llm.safetensors",
 )
+REMOTE_CODE_OPT_INS = {
+    CANARY_MODEL_ID.casefold(): "TARE_ALLOW_CANARY_REMOTE_CODE",
+    MOSS_MODEL_ID.casefold(): "TARE_ALLOW_REMOTE_CODE",
+}
+
+
+def remote_code_refusal(model: str) -> str | None:
+    variable = REMOTE_CODE_OPT_INS.get(model.strip().casefold())
+    if variable is None or os.environ.get(variable, "").strip().lower() in {"1", "true", "yes"}:
+        return None
+    return (
+        "This model executes Python from its upstream model repository. "
+        f"Review the repository and explicitly set {variable}=1 to opt in, "
+        "or choose a model that does not execute repository code."
+    )
 
 
 def main() -> int:
@@ -66,6 +85,8 @@ def main() -> int:
         elif args.action == "status":
             result = status_for(args.model)
         elif args.action in {"download", "install"}:
+            if refusal := remote_code_refusal(args.model):
+                raise RuntimeError(refusal)
             from huggingface_hub import snapshot_download
 
             snapshot_download(repo_id=args.model)
@@ -81,27 +102,43 @@ def main() -> int:
         return 3
 
 
-def cache_repositories(model: str):
+def scan_model_cache():
     from huggingface_hub import scan_cache_dir
+
+    try:
+        return scan_cache_dir()
+    except Exception as exc:
+        if type(exc).__name__ == "CacheNotFound":
+            return SimpleNamespace(repos=[])
+        raise
+
+
+def cache_repositories(model: str, cache_info=None):
+    if cache_info is None:
+        cache_info = scan_model_cache()
 
     return [
         repo
-        for repo in scan_cache_dir().repos
+        for repo in cache_info.repos
         if repo.repo_type == "model" and repo.repo_id == model
     ]
 
 
-def status_for(model: str) -> dict:
-    repositories = cache_repositories(model)
+def status_for(model: str, cache_info=None) -> dict:
+    repositories = cache_repositories(model, cache_info)
     revisions = [revision for repo in repositories for revision in repo.revisions]
     size_bytes = sum(repo.size_on_disk for repo in repositories)
     if model == CANARY_MODEL_ID:
         size_bytes += sum(
             repo.size_on_disk
-            for repo in cache_repositories(CANARY_BASE_MODEL_ID)
+            for repo in cache_repositories(CANARY_BASE_MODEL_ID, cache_info)
         )
     snapshot_path = str(revisions[0].snapshot_path) if revisions else None
-    is_usable, issue_message = usability_for(model, revisions[0].snapshot_path if revisions else None)
+    is_usable, issue_message = usability_for(
+        model,
+        revisions[0].snapshot_path if revisions else None,
+        cache_info,
+    )
     return {
         "modelIdentifier": model,
         "isAvailable": bool(revisions),
@@ -112,7 +149,9 @@ def status_for(model: str) -> dict:
     }
 
 
-def usability_for(model: str, snapshot_path) -> tuple[bool, str | None]:
+def usability_for(model: str, snapshot_path, cache_info=None) -> tuple[bool, str | None]:
+    if refusal := remote_code_refusal(model):
+        return False, refusal
     if not snapshot_path:
         return False, None
     if model == CANARY_MODEL_ID:
@@ -121,7 +160,7 @@ def usability_for(model: str, snapshot_path) -> tuple[bool, str | None]:
             return False, f"Canary cache is incomplete; missing {', '.join(missing)}."
         if not importlib.util.find_spec("mlx_lm"):
             return False, "Canary requires the mlx-lm backend in Tare's local Python environment."
-        if not any(qwen_base_is_complete(revision.snapshot_path) for repo in cache_repositories(CANARY_BASE_MODEL_ID) for revision in repo.revisions):
+        if not any(qwen_base_is_complete(revision.snapshot_path) for repo in cache_repositories(CANARY_BASE_MODEL_ID, cache_info) for revision in repo.revisions):
             return False, "Canary requires Qwen3-1.7B in the local Hugging Face cache."
         if runtime_issue := canary_runtime_issue():
             return False, runtime_issue
@@ -132,6 +171,8 @@ def usability_for(model: str, snapshot_path) -> tuple[bool, str | None]:
             return False, f"Qwen3-ASR cache is incomplete; missing {', '.join(missing)}."
         if not safetensors_are_complete(snapshot_path):
             return False, "Qwen3-ASR cache is incomplete; its safetensors weights are missing or unfinished."
+        if not importlib.util.find_spec("mlx_audio"):
+            return False, "Qwen3-ASR requires the MLX-Audio backend in Tare's local Python environment."
         return True, None
     if model in VOXTRAL_MODEL_IDS:
         missing = [filename for filename in VOXTRAL_REQUIRED_FILES if not (snapshot_path / filename).is_file()]
@@ -140,9 +181,31 @@ def usability_for(model: str, snapshot_path) -> tuple[bool, str | None]:
         if not importlib.util.find_spec("mlx_voxtral"):
             return False, "Voxtral requires the mlx-voxtral backend in Tare's local Python environment."
         return True, None
-    if model in MLX_AUDIO_MODEL_IDS and not (snapshot_path / "config.json").is_file():
-        return False, "Cached files are incomplete for Tare's MLX-Audio loader."
+    if model in MLX_AUDIO_MODEL_IDS:
+        if not (snapshot_path / "config.json").is_file():
+            return False, "Cached files are incomplete for Tare's MLX-Audio loader."
+        if not importlib.util.find_spec("mlx_audio"):
+            return False, "This model requires the MLX-Audio backend in Tare's local Python environment."
+        return True, None
+    if model == PARAKEET_MODEL_ID:
+        if not (snapshot_path / "config.json").is_file():
+            return False, "Parakeet cache is incomplete; missing config.json."
+        if not importlib.util.find_spec("parakeet_mlx"):
+            return False, "Parakeet requires the parakeet-mlx backend in Tare's local Python environment."
+        return True, None
+    if model == MOSS_MODEL_ID:
+        missing_modules = [name for name in ("torch", "transformers", "moss_transcribe_diarize") if not importlib.util.find_spec(name)]
+        if missing_modules:
+            return False, "MOSS requires its optional Transformers backend in Tare's local Python environment."
+        return True, None
+    if is_whisper_model(model) and not importlib.util.find_spec("mlx_whisper"):
+        return False, "Whisper requires the mlx-whisper backend in Tare's local Python environment."
     return True, None
+
+
+def is_whisper_model(model: str) -> bool:
+    normalized = model.lower()
+    return normalized.startswith("mlx-community/whisper-") or normalized.startswith("mlx-community/distil-whisper-")
 
 
 def qwen_base_is_complete(snapshot_path) -> bool:
@@ -207,21 +270,18 @@ def safetensors_are_complete(snapshot_path) -> bool:
 
 
 def inventory() -> list[dict]:
-    """Return only complete model snapshots already present in the local cache."""
-    from huggingface_hub import scan_cache_dir
-
+    """Return model snapshots already present in the local cache."""
     statuses = []
-    for repo in scan_cache_dir().repos:
+    cache_info = scan_model_cache()
+    for repo in cache_info.repos:
         if repo.repo_type != "model" or not repo.revisions:
             continue
-        statuses.append(status_for(repo.repo_id))
+        statuses.append(status_for(repo.repo_id, cache_info))
     return sorted(statuses, key=lambda status: status["modelIdentifier"].lower())
 
 
 def remove_model(model: str) -> dict:
-    from huggingface_hub import scan_cache_dir
-
-    cache_info = scan_cache_dir()
+    cache_info = scan_model_cache()
     revisions = [
         revision.commit_hash
         for repo in cache_info.repos

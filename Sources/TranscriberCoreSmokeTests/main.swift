@@ -20,6 +20,21 @@ enum TranscriberCoreSmokeTests {
             return
         }
 
+        if CommandLine.arguments.contains("--runtime-bootstrap") {
+            try await testRuntimeBootstrapDownloads()
+            return
+        }
+
+        if CommandLine.arguments.contains("--zero-setup-transcription") {
+            try await testZeroSetupTranscription()
+            return
+        }
+
+        if CommandLine.arguments.contains("--ffmpeg-repair") {
+            try await testManagedFFmpegRepair()
+            return
+        }
+
         if CommandLine.arguments.contains("--exports-only") {
             try await testExportsTextSRTVTTAndJSON()
             try await testExportsTimestampedTranscriptWhenRequested()
@@ -35,6 +50,11 @@ enum TranscriberCoreSmokeTests {
             try await testExporterRemovesReleaseTagsFromOutputBasename()
             try await testExporterFormatsSubtitleTextForPlayers()
             try await testExporterWritesEmptyCaptionCuesForNoSpeech()
+            try testTranscriptMergerBuildsOneContinuousTimeline()
+            try await testTranscriptMergerExportsOneCombinedTranscript()
+            try testTranscriptLinkerWritesCombinedManifestForEverySource()
+            try testCombinedFailureAndRetryKeepsGroupTogether()
+            try testTranscriptDecodesWithoutSourceNames()
             print("TranscriberCoreSmokeTests exports passed")
             return
         }
@@ -53,6 +73,11 @@ enum TranscriberCoreSmokeTests {
         try await testExporterRemovesReleaseTagsFromOutputBasename()
         try await testExporterFormatsSubtitleTextForPlayers()
         try await testExporterWritesEmptyCaptionCuesForNoSpeech()
+        try testTranscriptMergerBuildsOneContinuousTimeline()
+        try await testTranscriptMergerExportsOneCombinedTranscript()
+        try testTranscriptLinkerWritesCombinedManifestForEverySource()
+        try testCombinedFailureAndRetryKeepsGroupTogether()
+        try testTranscriptDecodesWithoutSourceNames()
         try await testCaptionedVideoExportEmbedsSubtitleTrack()
         try await testAttachToSourceReplacesMKVWithEmbeddedSubtitleTrack()
         try await testAttachToSourcePackagesMP4AsSelectableMKV()
@@ -69,14 +94,114 @@ enum TranscriberCoreSmokeTests {
         try testGeminiModelDetectionAndOptions()
         try testGeminiAPIKeyStorePersistence()
         try testGeminiChunkPlanner()
+        try testGeminiChunkPlannerRegressions()
         try await testGeminiModelAccessVerification()
         try await testCloudAudioExtractionPreservesSourceQuality()
         try await testGeminiTranscriptionServiceWithMockAPI()
+        try await testGeminiMultiChunkRecordingWithMockAPI()
+        try await testGeminiEmptyReplySplitsAndRetriesWithMockAPI()
+        try await testGeminiUnusableRepliesWithMockAPI()
+        try await testGeminiDiagnosticLogWithMockAPI()
         try testTranscriptionConfigurationRequestsWordTimestampsByDefault()
-        try testExportFormatVisibleOptionsAreTextOnly()
+        try testExportFormatVisibleOptions()
+        try testChunkProgressLineParsing()
+        try testProviderTextIsRedacted()
         try testSupportedMediaRecognizesDefaultPlayerFormats()
         try testPreferredMacCompatibleURLsChooseQuickTimeFriendlyVariant()
         print("TranscriberCoreSmokeTests passed")
+    }
+
+    private static func testRuntimeBootstrapDownloads() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        setenv("TARE_USE_SYSTEM_FFMPEG", "0", 1)
+        setenv("TARE_USE_SYSTEM_PYTHON", "0", 1)
+        setenv("TARE_RUNTIME_ROOT", temporaryDirectory.appendingPathComponent("runtime-root").path, 1)
+        setenv("TARE_BACKEND_VENV", temporaryDirectory.appendingPathComponent("backend-venv").path, 1)
+
+        let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+        let ffmpegVersion = try await ProcessRunner().run(
+            executableURL: ffmpegURL,
+            arguments: ["-version"],
+            environment: WhisperTranscriptionService.transcriptionEnvironment(),
+            forwardOutput: false,
+            inheritEnvironment: false
+        )
+        try expect(ffmpegVersion.stdout.contains("ffmpeg version"), "Managed ffmpeg should report its version.")
+        try expect(FileManager.default.fileExists(atPath: ffmpegURL.deletingLastPathComponent().appendingPathComponent("FFMPEG-LICENSE.txt").path), "Managed ffmpeg should keep its license notice beside the executable.")
+
+        let backend = try BackendEnvironmentService()
+        let status = try await backend.install(profile: "core")
+        try expect(status.isInstalled, "Managed Python should install the core backend.")
+        try expect(status.pythonPath?.contains(temporaryDirectory.path) == true, "Core backend should use the test virtual environment.")
+        print("Runtime bootstrap smoke test passed")
+    }
+
+    private static func testManagedFFmpegRepair() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        setenv("TARE_USE_SYSTEM_FFMPEG", "0", 1)
+        setenv("TARE_RUNTIME_ROOT", temporaryDirectory.appendingPathComponent("runtime-root").path, 1)
+
+        let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+        try FileManager.default.removeItem(at: ffmpegURL)
+
+        let sourceURL = temporaryDirectory.appendingPathComponent("repair-input.aiff")
+        _ = try await ProcessRunner().run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/say"),
+            arguments: ["-o", sourceURL.path, "ffmpeg repair test"],
+            forwardOutput: false,
+            inheritEnvironment: false
+        )
+        let extractor = try FFmpegAudioExtractor(ffmpegURL: ffmpegURL)
+        let audioURL = try await extractor.extractAudio(from: sourceURL)
+        try expect(FileManager.default.isExecutableFile(atPath: ffmpegURL.path), "Deleted managed ffmpeg should be reinstalled before extraction.")
+        try expect(FileManager.default.fileExists(atPath: audioURL.path), "Extraction should succeed after ffmpeg repair.")
+        print("Managed ffmpeg repair smoke test passed")
+    }
+
+    private static func testZeroSetupTranscription() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        setenv("TARE_USE_SYSTEM_FFMPEG", "0", 1)
+        setenv("TARE_USE_SYSTEM_PYTHON", "0", 1)
+        setenv("TARE_RUNTIME_ROOT", temporaryDirectory.appendingPathComponent("runtime-root").path, 1)
+        setenv("TARE_BACKEND_VENV", temporaryDirectory.appendingPathComponent("backend-venv").path, 1)
+
+        let ffmpegURL = try await FFmpegAudioExtractor.ensureFFmpegAvailable()
+        let backendStatus = try await BackendEnvironmentService().install(profile: "whisper")
+        try expect(backendStatus.isInstalled, "Whisper backend should install into the isolated test environment.")
+
+        let sourceURL = temporaryDirectory.appendingPathComponent("zero-setup.aiff")
+        _ = try await ProcessRunner().run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/say"),
+            arguments: [
+                "-o", sourceURL.path,
+                "This is a zero setup transcription test."
+            ],
+            forwardOutput: false,
+            inheritEnvironment: false
+        )
+
+        try FileManager.default.removeItem(at: ffmpegURL)
+        let extractor = try FFmpegAudioExtractor(ffmpegURL: ffmpegURL)
+        let audioURL = try await extractor.extractAudio(from: sourceURL)
+        try expect(FileManager.default.isExecutableFile(atPath: ffmpegURL.path), "Managed ffmpeg should repair itself when deleted before extraction.")
+        let duration = try await extractor.duration(of: audioURL)
+        try expect(duration > 0.5, "Managed ffmpeg should measure generated speech duration.")
+
+        let transcriber = try WhisperTranscriptionService()
+        let transcript = try await transcriber.transcribe(
+            audioURL: audioURL,
+            sourceName: sourceURL.lastPathComponent,
+            localeIdentifier: "en_US",
+            modelIdentifier: WhisperModelPreset.fastestMultilingual.id
+        )
+        try expect(!transcript.fullText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Zero-setup transcription should produce text.")
+        print("Zero setup transcription smoke test passed: \(transcript.fullText)")
     }
 
     private static func testExportsTextSRTVTTAndJSON() async throws {
@@ -891,10 +1016,20 @@ enum TranscriberCoreSmokeTests {
     }
 
     private static func testWhisperEnvironmentIncludesHomebrewPath() throws {
-        let environment = WhisperTranscriptionService.transcriptionEnvironment(processEnvironment: ["PATH": "/usr/bin:/bin"])
+        let environment = WhisperTranscriptionService.transcriptionEnvironment(processEnvironment: [
+            "PATH": "/usr/bin:/bin",
+            "HOME": "/tmp/tare-home",
+            "UNRELATED_API_TOKEN": "must-not-forward",
+            "TARE_ALLOW_REMOTE_CODE": "1",
+            "TARE_ALLOW_CANARY_REMOTE_CODE": "1"
+        ])
         try expect(environment["PYTHONUNBUFFERED"] == "1", "Whisper environment should run Python unbuffered.")
         try expect(environment["PATH"]?.contains("/opt/homebrew/bin") == true, "Whisper environment should include Homebrew ffmpeg path.")
         try expect(environment["PATH"]?.contains("/usr/bin:/bin") == true, "Whisper environment should preserve the existing PATH.")
+        try expect(environment["HOME"] == "/tmp/tare-home", "Whisper environment should preserve HOME for caches.")
+        try expect(environment["UNRELATED_API_TOKEN"] == nil, "Whisper environment must not forward unrelated secrets.")
+        try expect(environment["TARE_ALLOW_REMOTE_CODE"] == "1", "Explicit MOSS remote-code opt-in should survive the minimized environment.")
+        try expect(environment["TARE_ALLOW_CANARY_REMOTE_CODE"] == "1", "Explicit Canary remote-code opt-in should survive the minimized environment.")
     }
 
     private static func testWhisperLanguageSelection() throws {
@@ -938,7 +1073,7 @@ enum TranscriberCoreSmokeTests {
         try expect(WhisperModelPreset.fastEnglish.id == "mlx-community/whisper-base.en-mlx", "Fast English model should use the base English local MLX preset.")
         try expect(!WhisperModelPreset.balancedEnglish.isMultilingual, "English-only preset should be marked as English-only.")
         try expect(WhisperModelPreset.all.prefix(3) == [.parakeetV3, .qwen3ASR6Bit, .voxtralMini8BitDense], "The recommended 16 GB model presets should be first in the catalog.")
-        try expect(WhisperModelPreset.normalizedIdentifier("") == WhisperModelPreset.fastMultilingual.id, "Empty model preference should resolve to the faster base preset.")
+        try expect(WhisperModelPreset.normalizedIdentifier("") == WhisperModelPreset.parakeetV3.id, "Empty model preference should resolve to the efficient Parakeet preset.")
         try expect(WhisperModelPreset.normalizedIdentifier("mlx-community/whisper-large-v3-turbo-4bit") == WhisperModelPreset.fastTurboMultilingual.id, "Old turbo 4-bit preference should resolve to the mlx-whisper compatible turbo preset.")
         try expect(WhisperModelPreset.normalizedIdentifier("mlx-community/whisper-small.en-mlx") == WhisperModelPreset.balancedEnglish.id, "Existing English preset should not be downgraded to the default model.")
         try expect(WhisperModelPreset.optimizedIdentifier(WhisperModelPreset.fastMultilingual.id, languageCode: "en") == WhisperModelPreset.fastEnglish.id, "English speed jobs should use the measured fast English preset.")
@@ -969,7 +1104,7 @@ enum TranscriberCoreSmokeTests {
 
         let documentedDefault = GeminiTranscriptionOptions()
         try expect(documentedDefault.mode == .verbatim, "Gemini options should follow Google's documented verbatim default.")
-        try expect(documentedDefault.safeChunkSeconds == GeminiTranscriptionLimits.safePlainChunkSeconds, "Unannotated requests should use the 55-minute safety limit.")
+        try expect(documentedDefault.safeChunkSeconds == GeminiTranscriptionLimits.safePlainChunkSeconds, "Unannotated requests should use the 28-minute safety limit.")
         let validatedDefault = try documentedDefault.validated()
         try expect(validatedDefault == documentedDefault, "Default Gemini options should validate.")
         try expect(GeminiTranscriptionService.bcp47LanguageCode(from: "auto") == nil, "Auto detection should omit a language hint value.")
@@ -1049,7 +1184,7 @@ enum TranscriberCoreSmokeTests {
         )
 
         try expect(lecturePlan.isChunked, "A 71-minute lecture should be automatically chunked for Gemini.")
-        try expect(lecturePlan.chunks.count == 2, "A 71:52 plain lecture should use two safe chunks.")
+        try expect(lecturePlan.chunks.count == 3, "A 71:52 plain lecture should use three safe chunks of at most 28 minutes.")
         try expect(lecturePlan.chunks.first?.startTime == 0, "Gemini chunk planning should start at the beginning of the recording.")
         try expect(abs((lecturePlan.chunks.last?.endTime ?? 0) - Double(lectureDuration)) < 0.001, "Gemini chunk planning should cover the complete recording.")
         try expect(lecturePlan.chunks.allSatisfy { $0.duration <= Double(plain.safeChunkSeconds) + 0.001 }, "Plain Gemini chunks must stay below the safe request size.")
@@ -1078,10 +1213,10 @@ enum TranscriberCoreSmokeTests {
         let plainTwoHalf = GeminiAudioChunkPlanner.plan(
             duration: lectureTwoAndHalfHours,
             options: plain,
-            safeBoundaries: [3_000, 6_000, 8_900]
+            safeBoundaries: [1_500, 3_100, 4_700, 6_300, 7_800]
         )
-        try expect(plainTwoHalf.chunks.count == 3, "A 2h30m plain lecture should use three safe chunks.")
-        try expect(plainTwoHalf.chunks.allSatisfy { $0.duration <= Double(plain.safeChunkSeconds) + 0.001 }, "2h30m plain chunks must stay under the 55-minute safe limit.")
+        try expect(plainTwoHalf.chunks.count == 6, "A 2h30m plain lecture should use six safe chunks.")
+        try expect(plainTwoHalf.chunks.allSatisfy { $0.duration <= Double(plain.safeChunkSeconds) + 0.001 }, "2h30m plain chunks must stay under the 28-minute safe limit.")
         try expect(plainTwoHalf.chunks.first?.startTime == 0, "2h30m plain planning should start at zero.")
         try expect(abs((plainTwoHalf.chunks.last?.endTime ?? 0) - lectureTwoAndHalfHours) < 0.001, "2h30m plain planning should cover the full recording.")
         for index in 1..<plainTwoHalf.chunks.count {
@@ -1091,11 +1226,11 @@ enum TranscriberCoreSmokeTests {
             )
         }
         try expect(
-            abs(plainTwoHalf.chunks[0].endTime - (3_000 + GeminiTranscriptionLimits.boundaryContextOverlapSeconds)) < 0.001,
+            abs(plainTwoHalf.chunks[0].endTime - (1_500 + GeminiTranscriptionLimits.boundaryContextOverlapSeconds)) < 0.001,
             "2h30m plain planning should cut near the first silence boundary with overlap context."
         )
         try expect(
-            abs(plainTwoHalf.chunks[1].startTime - (3_000 - GeminiTranscriptionLimits.boundaryContextOverlapSeconds)) < 0.001,
+            abs(plainTwoHalf.chunks[1].startTime - (1_500 - GeminiTranscriptionLimits.boundaryContextOverlapSeconds)) < 0.001,
             "2h30m plain second chunk should begin with overlap before the first silence boundary."
         )
         try expect(
@@ -1157,7 +1292,8 @@ enum TranscriberCoreSmokeTests {
         let session = URLSession(configuration: sessionConfiguration)
         let service = GeminiTranscriptionService(
             session: session,
-            baseURL: URL(string: "https://gemini.test")!
+            baseURL: URL(string: "https://gemini.test")!,
+            diagnosticsDirectory: temporaryDirectory.appendingPathComponent("logs")
         )
         let transcript = try await service.transcribe(
             audioURL: audioURL,
@@ -1246,6 +1382,436 @@ enum TranscriberCoreSmokeTests {
         try expect(failoverTranscript.fullText == "Hello world", "Gemini should fail over to the next enabled API key after authentication failure.")
         try expect(GeminiMockURLProtocol.recordedAPIKeys.contains("bad-key-123456"), "Gemini failover should try the first configured key.")
         try expect(GeminiMockURLProtocol.recordedAPIKeys.contains("good-key-123456"), "Gemini failover should try the next configured key.")
+    }
+
+    // MARK: Gemini chunking and failure-path regressions
+
+    /// A 67.6-minute recording failed on a cloud run with an empty reply. The
+    /// planner tests above never used that length, so this pins the real
+    /// durations and then sweeps the whole input range for invariants.
+    private static func testGeminiChunkPlannerRegressions() throws {
+        let plain = GeminiTranscriptionOptions()
+        let annotated = GeminiTranscriptionOptions(mode: .verbatim, wordTimestamps: true)
+
+        for observed in [4_053.738667, 3_684.16] {
+            for options in [plain, annotated] {
+                let plan = GeminiAudioChunkPlanner.plan(duration: observed, options: options)
+                try expect(plan.isChunked, "A \(observed)s recording must be chunked.")
+                try expectPlanIsSound(plan, duration: observed, options: options, context: "observed \(observed)s")
+            }
+            let plainPlan = GeminiAudioChunkPlanner.plan(duration: observed, options: plain)
+            try expect(plainPlan.chunks.count == 3, "A \(observed)s plain recording should need exactly three 28-minute-safe chunks, got \(plainPlan.chunks.count).")
+        }
+
+        let boundaryTimes: [TimeInterval] = [
+            1, 30, 59.9, 60,
+            1_679.9, 1_680, 1_680.01, 1_800, 3_299.9, 3_300, 3_300.01, 3_301, 3_360,
+            3_599, 3_600, 3_660, 4_053.738667, 5_000, 6_599, 6_600, 6_601,
+            7_200, 9_000, 10_800, 21_600
+        ]
+        let silenceSets: [[TimeInterval]] = [
+            [],
+            [600, 1_200, 1_800, 2_400, 3_000, 3_600],
+            [1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 7_000],
+            [0.2, 0.4, 3_299.5, 3_300.5],
+            [1, 2, 3]
+        ]
+        for duration in boundaryTimes {
+            for options in [plain, annotated] {
+                for silences in silenceSets {
+                    let plan = GeminiAudioChunkPlanner.plan(duration: duration, options: options, safeBoundaries: silences)
+                    try expectPlanIsSound(
+                        plan,
+                        duration: duration,
+                        options: options,
+                        context: "\(duration)s, \(options.safeChunkSeconds)s limit, \(silences.count) silences"
+                    )
+                }
+            }
+        }
+
+        // A fine sweep so a rounding edge between the table values cannot hide.
+        var duration: TimeInterval = 1
+        while duration < 14_400 {
+            for options in [plain, annotated] {
+                let plan = GeminiAudioChunkPlanner.plan(duration: duration, options: options)
+                try expectPlanIsSound(plan, duration: duration, options: options, context: "sweep \(duration)s")
+            }
+            duration += 37.3
+        }
+    }
+
+    private static func expectPlanIsSound(
+        _ plan: GeminiTranscriptionPlan,
+        duration: TimeInterval,
+        options: GeminiTranscriptionOptions,
+        context: String
+    ) throws {
+        let limit = Double(options.safeChunkSeconds)
+        guard let first = plan.chunks.first, let last = plan.chunks.last else {
+            throw SmokeTestFailure.failed("Plan for \(context) has no chunks.")
+        }
+        try expect(first.startTime == 0, "Plan for \(context) must start at 0, started at \(first.startTime).")
+        try expect(abs(last.endTime - duration) < 0.001, "Plan for \(context) must end at the recording end, ended at \(last.endTime).")
+        try expect(plan.chunks.map(\.index) == Array(1...plan.chunks.count), "Plan for \(context) must number chunks 1...n.")
+        try expect(
+            plan.chunks.allSatisfy { $0.duration <= limit + 0.001 },
+            "Plan for \(context) has a chunk above the \(limit)s safe limit: \(plan.chunks.map(\.duration))."
+        )
+        try expect(
+            plan.chunks.allSatisfy { $0.duration > 0 },
+            "Plan for \(context) has an empty chunk."
+        )
+        if duration > limit {
+            try expect(plan.chunks.count >= 2, "Plan for \(context) is over the limit but was not split.")
+        }
+        for index in 1..<max(1, plan.chunks.count) {
+            let previous = plan.chunks[index - 1]
+            let current = plan.chunks[index]
+            try expect(current.startTime >= previous.startTime, "Plan for \(context): chunk \(index + 1) starts before chunk \(index).")
+            try expect(current.startTime < previous.endTime, "Plan for \(context): chunks \(index) and \(index + 1) leave a gap or touch without overlap.")
+            try expect(current.endTime > previous.endTime, "Plan for \(context): chunk \(index + 1) adds no new audio.")
+        }
+        // A sliver chunk costs a whole upload and request for a second of audio.
+        if plan.chunks.count > 1 {
+            try expect(
+                plan.chunks.allSatisfy { $0.duration >= min(duration, 30) },
+                "Plan for \(context) contains a tiny chunk: \(plan.chunks.map(\.duration))."
+            )
+        }
+    }
+
+    private static func makeSineAudio(
+        named name: String,
+        seconds: Int,
+        sampleRate: Int,
+        in directory: URL
+    ) async throws -> URL {
+        let audioURL = directory.appendingPathComponent(name)
+        _ = try await ProcessRunner().run(
+            executableURL: FFmpegAudioExtractor.resolveExecutable(named: "ffmpeg")!,
+            arguments: [
+                "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=\(seconds)",
+                "-ac", "1", "-ar", "\(sampleRate)", "-c:a", "pcm_s16le",
+                audioURL.path
+            ]
+        )
+        return audioURL
+    }
+
+    private static func makeMockGeminiService(diagnosticsDirectory: URL? = nil) -> GeminiTranscriptionService {
+        let sessionConfiguration = URLSessionConfiguration.ephemeral
+        sessionConfiguration.protocolClasses = [GeminiMockURLProtocol.self]
+        let session = URLSession(configuration: sessionConfiguration)
+        let baseURL = URL(string: "https://gemini.test")!
+        if let diagnosticsDirectory {
+            return GeminiTranscriptionService(session: session, baseURL: baseURL, diagnosticsDirectory: diagnosticsDirectory)
+        }
+        return GeminiTranscriptionService(
+            session: session,
+            baseURL: baseURL,
+            diagnosticsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("tare-smoke-logs-\(UUID().uuidString)")
+        )
+    }
+
+    private static var hasFFmpegTools: Bool {
+        FFmpegAudioExtractor.resolveExecutable(named: "ffmpeg") != nil
+            && FFmpegAudioExtractor.resolveExecutable(named: "ffprobe") != nil
+    }
+
+    private static func geminiChunkTempFiles() -> Set<String> {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Tare", isDirectory: true)
+            .appendingPathComponent("GeminiChunks", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return Set(names)
+    }
+
+    /// A real file just over the plain limit, end to end through
+    /// ffprobe, ffmpeg chunk extraction, upload, and the mock interactions
+    /// endpoint. This is the shape of the recording that failed in production.
+    private static func testGeminiMultiChunkRecordingWithMockAPI() async throws {
+        guard hasFFmpegTools else {
+            print("Skipping Gemini multi-chunk test because ffmpeg or ffprobe is missing")
+            return
+        }
+
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        let options = GeminiTranscriptionOptions()
+        let seconds = options.safeChunkSeconds + 100
+        let audioURL = try await makeSineAudio(named: "Long Lecture.wav", seconds: seconds, sampleRate: 8_000, in: temporaryDirectory)
+
+        GeminiMockURLProtocol.reset()
+        defer { GeminiMockURLProtocol.reset() }
+        let service = makeMockGeminiService(diagnosticsDirectory: temporaryDirectory.appendingPathComponent("logs"))
+        let tempFilesBefore = geminiChunkTempFiles()
+        let progressLog = ProgressLog()
+
+        let transcript = try await service.transcribe(
+            audioURL: audioURL,
+            sourceName: audioURL.lastPathComponent,
+            localeIdentifier: "auto",
+            credentials: [GeminiAPIKeyCredential(id: UUID(), apiKey: "test-key-123456")],
+            options: options,
+            audioExtractor: try FFmpegAudioExtractor(),
+            progress: { progressLog.record($0) }
+        )
+
+        try expect(!transcript.fullText.isEmpty, "A chunked Gemini recording must produce a transcript.")
+        try expect(GeminiMockURLProtocol.interactionRequestCount == 2, "A \(seconds)s plain recording should send exactly two interactions, sent \(GeminiMockURLProtocol.interactionRequestCount).")
+        try expect(GeminiMockURLProtocol.uploadCount == 2, "A two-chunk recording should upload exactly two chunks, uploaded \(GeminiMockURLProtocol.uploadCount).")
+        let totals = Set(progressLog.snapshot().map(\.totalChunks))
+        try expect(totals.contains(2), "Progress should report two chunks, reported \(totals).")
+        let finished = progressLog.snapshot().map(\.completedChunks).max() ?? 0
+        try expect(finished == 2, "Progress should reach 2 of 2 chunks, reached \(finished).")
+        try expect(
+            geminiChunkTempFiles().subtracting(tempFilesBefore).isEmpty,
+            "Chunk files must be removed after a successful chunked run."
+        )
+
+        // A failure on the second chunk must also clean up and surface the error.
+        GeminiMockURLProtocol.reset()
+        GeminiMockURLProtocol.interactionMode = .emptyOutputText
+        let tempFilesBeforeFailure = geminiChunkTempFiles()
+        do {
+            _ = try await service.transcribe(
+                audioURL: audioURL,
+                sourceName: audioURL.lastPathComponent,
+                localeIdentifier: "auto",
+                credentials: [GeminiAPIKeyCredential(id: UUID(), apiKey: "test-key-123456")],
+                options: options,
+                audioExtractor: try FFmpegAudioExtractor()
+            )
+            throw SmokeTestFailure.failed("An empty reply on a chunked recording must fail, not return a partial transcript.")
+        } catch let error as GeminiTranscriptionError {
+            try expect(error == .emptyResponse, "An empty chunk reply should surface as emptyResponse, got \(error).")
+        }
+        try expect(
+            geminiChunkTempFiles().subtracting(tempFilesBeforeFailure).isEmpty,
+            "Chunk files must be removed after a failed chunked run."
+        )
+    }
+
+    /// Google answered 2xx with no transcript for a ~34-minute plain span. The
+    /// service must split that span and retry instead of failing the lecture.
+    private static func testGeminiEmptyReplySplitsAndRetriesWithMockAPI() async throws {
+        guard hasFFmpegTools else {
+            print("Skipping Gemini split-and-retry test because ffmpeg or ffprobe is missing")
+            return
+        }
+
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+        let options = GeminiTranscriptionOptions()
+        let audioURL = try await makeSineAudio(
+            named: "Split.wav",
+            seconds: options.safeChunkSeconds + 100,
+            sampleRate: 8_000,
+            in: temporaryDirectory
+        )
+
+        GeminiMockURLProtocol.reset()
+        defer { GeminiMockURLProtocol.reset() }
+        GeminiMockURLProtocol.emptyReplyCount = 1
+        let service = makeMockGeminiService(diagnosticsDirectory: temporaryDirectory.appendingPathComponent("logs"))
+        let progressLog = ProgressLog()
+        let tempFilesBefore = geminiChunkTempFiles()
+
+        let transcript = try await service.transcribe(
+            audioURL: audioURL,
+            sourceName: audioURL.lastPathComponent,
+            localeIdentifier: "auto",
+            credentials: [GeminiAPIKeyCredential(id: UUID(), apiKey: "test-key-123456")],
+            options: options,
+            audioExtractor: try FFmpegAudioExtractor(),
+            progress: { progressLog.record($0) }
+        )
+
+        try expect(!transcript.fullText.isEmpty, "A span that came back empty must be retried in halves and produce a transcript.")
+        try expect(
+            GeminiMockURLProtocol.interactionRequestCount == 4,
+            "Two chunks with one empty reply should take 1 failed + 2 half + 1 second-chunk requests, took \(GeminiMockURLProtocol.interactionRequestCount)."
+        )
+        try expect(
+            progressLog.snapshot().contains { $0.phase.contains("Splitting") },
+            "The split should be visible in progress so the user knows why it is slower."
+        )
+        try expect(
+            geminiChunkTempFiles().subtracting(tempFilesBefore).isEmpty,
+            "Chunk files must be removed after a split-and-retry run."
+        )
+
+        // A reply that stays empty must still end in a clear failure, not a loop.
+        GeminiMockURLProtocol.reset()
+        GeminiMockURLProtocol.emptyReplyCount = 1_000
+        do {
+            _ = try await service.transcribe(
+                audioURL: audioURL,
+                sourceName: audioURL.lastPathComponent,
+                localeIdentifier: "auto",
+                credentials: [GeminiAPIKeyCredential(id: UUID(), apiKey: "test-key-123456")],
+                options: options,
+                audioExtractor: try FFmpegAudioExtractor()
+            )
+            throw SmokeTestFailure.failed("A recording that always returns empty replies must fail.")
+        } catch let error as GeminiTranscriptionError {
+            try expect(error == .emptyResponse, "Persistent empty replies should surface as emptyResponse, got \(error).")
+        }
+        try expect(
+            GeminiMockURLProtocol.interactionRequestCount <= 12,
+            "Splitting must stop after a bounded number of requests, made \(GeminiMockURLProtocol.interactionRequestCount)."
+        )
+    }
+
+    /// Every reply shape Tare must accept, and every one it must refuse with a
+    /// specific error instead of an empty transcript.
+    private static func testGeminiUnusableRepliesWithMockAPI() async throws {
+        guard hasFFmpegTools else {
+            print("Skipping Gemini reply-shape test because ffmpeg or ffprobe is missing")
+            return
+        }
+
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+        let audioURL = try await makeSineAudio(named: "Short.wav", seconds: 1, sampleRate: 16_000, in: temporaryDirectory)
+
+        GeminiMockURLProtocol.reset()
+        defer { GeminiMockURLProtocol.reset() }
+        let service = makeMockGeminiService(diagnosticsDirectory: temporaryDirectory.appendingPathComponent("logs"))
+
+        func run() async throws -> Transcript {
+            try await service.transcribe(
+                audioURL: audioURL,
+                sourceName: audioURL.lastPathComponent,
+                localeIdentifier: "auto",
+                credentials: [GeminiAPIKeyCredential(id: UUID(), apiKey: "test-key-123456")],
+                options: GeminiTranscriptionOptions(),
+                audioExtractor: try FFmpegAudioExtractor()
+            )
+        }
+
+        for mode in [GeminiMockURLProtocol.InteractionMode.outputTextOnly, .stepsOnly, .standard] {
+            GeminiMockURLProtocol.reset()
+            GeminiMockURLProtocol.interactionMode = mode
+            GeminiMockURLProtocol.includeWordAnnotations = false
+            let transcript = try await run()
+            try expect(transcript.fullText == "Hello world", "Reply shape \(mode) should parse to the transcript text.")
+        }
+
+        let refused: [(GeminiMockURLProtocol.InteractionMode, GeminiTranscriptionError)] = [
+            (.emptyOutputText, .emptyResponse),
+            (.noTextNodes, .emptyResponse),
+            (.notAnObject, .emptyResponse),
+            (.emptyBody, .emptyResponse),
+            (.inProgress, .incompleteResponse)
+        ]
+        for (mode, expected) in refused {
+            GeminiMockURLProtocol.reset()
+            GeminiMockURLProtocol.interactionMode = mode
+            do {
+                _ = try await run()
+                throw SmokeTestFailure.failed("Reply shape \(mode) must not produce a transcript.")
+            } catch let error as GeminiTranscriptionError {
+                try expect(error == expected, "Reply shape \(mode) should fail with \(expected), got \(error).")
+            }
+        }
+
+        GeminiMockURLProtocol.reset()
+        GeminiMockURLProtocol.interactionMode = .failed
+        do {
+            _ = try await run()
+            throw SmokeTestFailure.failed("A failed provider status must not produce a transcript.")
+        } catch let error as GeminiTranscriptionError {
+            guard case .providerFailure = error else {
+                throw SmokeTestFailure.failed("A failed provider status should be a providerFailure, got \(error).")
+            }
+        }
+
+        // The failure text must point at the log that the next test checks exists.
+        try expect(
+            (GeminiTranscriptionError.emptyResponse.errorDescription ?? "").contains("~/Library/Logs/Tare"),
+            "The empty-reply message should say where the raw reply was saved."
+        )
+        try expect(
+            (GeminiTranscriptionError.incompleteResponse.errorDescription ?? "").contains("~/Library/Logs/Tare"),
+            "The incomplete-reply message should say where the raw reply was saved."
+        )
+    }
+
+    /// An unparseable reply must leave exactly one readable log with the status
+    /// and body, never the API key, and a good run must leave nothing behind.
+    private static func testGeminiDiagnosticLogWithMockAPI() async throws {
+        guard hasFFmpegTools else {
+            print("Skipping Gemini diagnostic log test because ffmpeg or ffprobe is missing")
+            return
+        }
+
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+        let audioURL = try await makeSineAudio(named: "Short.wav", seconds: 1, sampleRate: 16_000, in: temporaryDirectory)
+        let logs = temporaryDirectory.appendingPathComponent("logs", isDirectory: true)
+        let apiKey = "secret-key-987654"
+
+        GeminiMockURLProtocol.reset()
+        defer { GeminiMockURLProtocol.reset() }
+        let service = makeMockGeminiService(diagnosticsDirectory: logs)
+
+        func run() async throws -> Transcript {
+            try await service.transcribe(
+                audioURL: audioURL,
+                sourceName: audioURL.lastPathComponent,
+                localeIdentifier: "auto",
+                credentials: [GeminiAPIKeyCredential(id: UUID(), apiKey: apiKey)],
+                options: GeminiTranscriptionOptions(),
+                audioExtractor: try FFmpegAudioExtractor()
+            )
+        }
+
+        func logFiles() -> [URL] {
+            ((try? FileManager.default.contentsOfDirectory(at: logs, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent.hasPrefix("gemini-reply-") }
+        }
+
+        _ = try await run()
+        try expect(logFiles().isEmpty, "A successful run must not write a diagnostic log.")
+
+        GeminiMockURLProtocol.interactionMode = .emptyOutputText
+        do {
+            _ = try await run()
+            throw SmokeTestFailure.failed("An empty reply must fail.")
+        } catch is GeminiTranscriptionError {}
+
+        let written = logFiles()
+        try expect(written.count == 1, "An unparseable reply should write exactly one diagnostic log, wrote \(written.count).")
+        let contents = try String(contentsOf: written[0], encoding: .utf8)
+        try expect(contents.contains("HTTP status: 200"), "The diagnostic log should record the HTTP status.")
+        try expect(contents.contains("Failure:"), "The diagnostic log should record which failure it was.")
+        try expect(contents.contains(#""status":"completed""#), "The diagnostic log should contain the raw reply body.")
+        try expect(!contents.contains(apiKey), "The diagnostic log must never contain the API key.")
+
+        // An unwritable log location must not turn a parse failure into a crash
+        // or hide the real error.
+        GeminiMockURLProtocol.reset()
+        GeminiMockURLProtocol.interactionMode = .inProgress
+        let blocker = temporaryDirectory.appendingPathComponent("not-a-directory")
+        try Data("x".utf8).write(to: blocker)
+        let unwritable = makeMockGeminiService(diagnosticsDirectory: blocker.appendingPathComponent("logs"))
+        do {
+            _ = try await unwritable.transcribe(
+                audioURL: audioURL,
+                sourceName: audioURL.lastPathComponent,
+                localeIdentifier: "auto",
+                credentials: [GeminiAPIKeyCredential(id: UUID(), apiKey: apiKey)],
+                options: GeminiTranscriptionOptions(),
+                audioExtractor: try FFmpegAudioExtractor()
+            )
+            throw SmokeTestFailure.failed("An in-progress reply must fail.")
+        } catch let error as GeminiTranscriptionError {
+            try expect(error == .incompleteResponse, "A log write failure must not replace the real error, got \(error).")
+        }
     }
 
     private static func testGeminiModelAccessVerification() async throws {
@@ -1391,10 +1957,97 @@ enum TranscriberCoreSmokeTests {
         try expect(timed.requiresWordTimestamps, "Word timing exports should request word timestamp alignment.")
     }
 
-    private static func testExportFormatVisibleOptionsAreTextOnly() throws {
-        try expect(ExportFormat.visibleManualFormats == [.text, .timestampedText], "Only text transcript options should be visible as manual output choices.")
+    /// The bridge reports progress as `Finished chunk i/N (P%)`. Reading those
+    /// as loose digits turned `12/12 (100%)` into 1 of 2, which pinned the
+    /// progress bar and showed a nonsense counter.
+    private static func testChunkProgressLineParsing() throws {
+        let cases: [(String, Int, Int)] = [
+            ("Finished chunk 3/7 (42%)", 3, 7),
+            ("Finished chunk 1/10 (10%)", 1, 10),
+            ("Finished chunk 12/12 (100%)", 12, 12),
+            ("Finished chunk 20/25 (80%)", 20, 25),
+            ("Finished chunk 100/120 (83%)", 100, 120)
+        ]
+
+        for (line, expectedCompleted, expectedTotal) in cases {
+            let parsed = WhisperTranscriptionService.parseChunkProgressLine(line)
+            guard let parsed else {
+                try expect(false, "Chunk progress line should parse: \(line)")
+                return
+            }
+            try expect(
+                parsed.completed == expectedCompleted && parsed.total == expectedTotal,
+                "Chunk progress line \(line) should parse as \(expectedCompleted)/\(expectedTotal), got \(parsed.completed)/\(parsed.total)"
+            )
+        }
+
+        try expect(
+            WhisperTranscriptionService.parseChunkProgressLine("Chunked transcription: 7 chunks, 1 worker(s), 600s chunks") == nil,
+            "The plan banner is not a per-chunk progress line."
+        )
+        try expect(
+            WhisperTranscriptionService.parseChunkProgressLine("Finished chunk 0/0 (0%)") == nil,
+            "A zero total cannot be used to compute a fraction."
+        )
+        try expect(
+            WhisperTranscriptionService.parseChunkProgressLine("Finished chunk 7 of 7") == nil,
+            "A line without a slash is not a progress line."
+        )
+        try expect(
+            WhisperTranscriptionService.parseChunkProgressLine("Finished chunk") == nil,
+            "A truncated line is not a progress line."
+        )
+        try expect(
+            WhisperTranscriptionService.parseChunkProgressLine("Finished chunk -1/7 (0%)") == nil,
+            "A negative chunk index must not rewind the progress bar."
+        )
+        try expect(
+            WhisperTranscriptionService.parseChunkProgressLine("Finished chunk 7/3 (233%)") == nil,
+            "A completed count above the total must not report a fraction above one."
+        )
+    }
+
+    /// Provider error text is echoed into the UI, so credential-shaped content
+    /// must never survive into a user-visible string.
+    private static func testProviderTextIsRedacted() throws {
+        let cases: [(String, Bool)] = [
+            ("Unknown name \"key\": \"AIzaSySECRET-KEY-ONE-000000000000\"", true),
+            ("Invalid key sk-abcdefghijklmnopqrstuvwx provided", true),
+            ("Authorization: Bearer abcdefghijklmnopqrstuvwxyz", true),
+            ("api_key=ABCDEFGHIJKLMNOPQRST was refused", true),
+            ("The Generative Language API is not enabled for this project.", false),
+            ("Resource not found: files/abc123", false)
+        ]
+
+        for (input, shouldRedact) in cases {
+            let output = GeminiTranscriptionService.redactingCredentialsInProviderText(input)
+            try expect(
+                output.contains("[redacted]") == shouldRedact,
+                "Redaction of \"\(input)\" should be \(shouldRedact), got \(output)"
+            )
+        }
+    }
+
+    private static func testExportFormatVisibleOptions() throws {
+        let visible = ExportFormat.visibleManualFormats
+        try expect(!visible.isEmpty, "There should be manual output choices.")
+        try expect(
+            !visible.contains(.captionedVideo),
+            "Captioned video replaces media rather than writing a sidecar, so it must not be a manual format choice."
+        )
+        try expect(
+            Set(visible) == ExportFormat.sidecarFormats,
+            "Every visible manual format should be one the store will actually export."
+        )
+        try expect(
+            ExportFormat.allCases.count > visible.count,
+            "captionedVideo is the only format that is not a sidecar choice."
+        )
         try expect(ExportFormat.text.displayName == "Plain Transcript", "Plain text format should use the product-facing label.")
         try expect(ExportFormat.timestampedText.displayName == "Timestamped Transcript", "Timestamped text format should use the product-facing label.")
+        try expect(ExportFormat.srt.needsWordTimestamps == false, "SRT is built from segment timings, not word alignment.")
+        try expect(ExportFormat.wordTimings.needsWordTimestamps, "Word timing exports should be gated on word-level alignment.")
+        try expect(ExportFormat.appleMusicTTML.needsWordTimestamps, "TTML timing should be gated on word-level alignment.")
     }
 
     private static func testSupportedMediaRecognizesDefaultPlayerFormats() throws {
@@ -1420,6 +2073,243 @@ enum TranscriberCoreSmokeTests {
 
         let preferred = SupportedMedia.preferredMacCompatibleURLs(from: urls)
         try expect(preferred.map(\.lastPathComponent) == ["Clip.mp4", "OnlyMKV.mkv", "Other.m4a"], "Mac-compatible preference ordering is wrong.")
+    }
+
+    private static func testCombinedFailureAndRetryKeepsGroupTogether() throws {
+        let groupID = UUID()
+        let otherGroupID = UUID()
+        let finishedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        var a = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/a.mov"),
+            status: .transcribing,
+            progress: 0.4,
+            chunkProgress: ChunkProgress(completed: 1, total: 3),
+            groupID: groupID
+        )
+        var b = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/b.mov"),
+            status: .extractingAudio,
+            progress: 0.1,
+            groupID: groupID
+        )
+        var c = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/c.mov"),
+            status: .queued,
+            groupID: groupID
+        )
+        let d = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/d.mov"),
+            status: .failed,
+            groupID: otherGroupID
+        )
+        let e = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/e.mov"),
+            status: .completed,
+            groupID: groupID
+        )
+        let solo = TranscriptionJob(
+            sourceURL: URL(fileURLWithPath: "/tmp/solo.mov"),
+            status: .failed
+        )
+        let orderedIDs = [a.id, b.id, c.id]
+        for job in [a, b, c] {
+            var mutable = job
+            mutable.finishCombinedPartAfterFailure(
+                failedID: b.id,
+                message: "fixture failure",
+                at: finishedAt
+            )
+            if mutable.id == a.id { a = mutable }
+            if mutable.id == b.id { b = mutable }
+            if mutable.id == c.id { c = mutable }
+        }
+
+        try expect(a.status == .cancelled && b.status == .failed && c.status == .cancelled, "Combined failure should fail only the causing part and cancel the rest.")
+        try expect(b.errorMessage == "fixture failure", "Failed combined part should keep the original error.")
+        try expect(a.errorMessage == "Cancelled because another file in this combined transcript failed", "Cancelled combined parts should explain the group failure.")
+        try expect(a.completedAt == finishedAt && b.completedAt == finishedAt && c.completedAt == finishedAt, "Combined terminal states should share the failure completion time.")
+        try expect(a.chunkProgress == nil, "Combined failure should clear in-flight chunk progress.")
+
+        let jobs = [a, b, c, d, e, solo]
+        try expect(TranscriptionJob.retryIDs(in: jobs, selecting: b.id) == orderedIDs, "Retrying the failed member should restore exactly its retryable group in queue order.")
+        try expect(TranscriptionJob.retryIDs(in: jobs, selecting: a.id) == orderedIDs, "Retrying a cancelled member should restore exactly its retryable group in queue order.")
+        try expect(TranscriptionJob.retryIDs(in: jobs, selecting: e.id).isEmpty, "Completed grouped work should not be retryable.")
+        try expect(TranscriptionJob.retryIDs(in: jobs, selecting: solo.id) == [solo.id], "A failed ungrouped job should retry alone.")
+    }
+
+    private static func testTranscriptMergerBuildsOneContinuousTimeline() throws {
+        let merged = try TranscriptMerger.merge([
+            TranscriptPart(sourceName: "Interview.mov", transcript: makeTranscript()),
+            TranscriptPart(sourceName: "Lecture 2.m4a", transcript: makeSecondTranscriptPart())
+        ])
+
+        try expect(merged.sourceNames == ["Interview.mov", "Lecture 2.m4a"], "Merged transcript should list every source.")
+        try expect(merged.sourceName == "Combined transcript (2 files)", "Merged transcript should name itself by its part count.")
+        try expect(merged.localeIdentifier == "en_US", "Merged transcript should keep the language of its parts.")
+        try expect(merged.createdAt == Date(timeIntervalSince1970: 0), "Merged transcript should start when its earliest part starts.")
+
+        try expect(merged.segments.count == 3, "Merged transcript should contain every segment from every part.")
+        try expect(merged.segments.map(\.index) == [1, 2, 3], "Merged segments should be numbered across the whole transcript.")
+
+        // The first part speaks until 5.2s, so the second part starts there
+        // instead of overlapping it at its own 0.5s mark.
+        try expect(abs(merged.segments[2].startTime - 5.7) < 0.001, "Second part should start where the first part's speech ended.")
+        try expect(abs(merged.segments[2].endTime - 7.7) < 0.001, "Second part should keep its own duration.")
+        try expect(abs(merged.segments[2].words[0].startTime - 5.7) < 0.001, "Second part's words should be shifted onto the combined timeline.")
+        try expect(merged.segments[2].words.map(\.index) == [1, 2], "Second part's words should be renumbered from one.")
+
+        let expectedText = """
+        --- 1. Interview.mov ---
+
+        First sentence. Second sentence.
+
+        --- 2. Lecture 2.m4a ---
+
+        Third sentence.
+        """
+        try expect(merged.fullText == expectedText, "Merged text should head each part with its source file.")
+
+        try expect(throws: TranscriptMergerError.noParts) {
+            _ = try TranscriptMerger.merge([])
+        }
+    }
+
+    private static func testTranscriptMergerExportsOneCombinedTranscript() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        let merged = try TranscriptMerger.merge([
+            TranscriptPart(sourceName: "Interview.mov", transcript: makeTranscript()),
+            TranscriptPart(sourceName: "Lecture 2.m4a", transcript: makeSecondTranscriptPart())
+        ])
+
+        let urls = try await TranscriptExporter().export(
+            merged,
+            sourceURL: URL(fileURLWithPath: "/tmp/Interview.mov"),
+            to: temporaryDirectory,
+            formats: [.text, .timestampedText, .srt]
+        )
+
+        try expect(urls.count == 3, "A combined transcript should export one set of files.")
+        try expect(
+            urls.map(\.lastPathComponent).sorted() == ["Interview.plain-transcript.txt", "Interview.transcript.srt", "Interview.transcript.txt"],
+            "Combined transcript filenames are wrong."
+        )
+
+        let plainText = try String(contentsOf: temporaryDirectory.appendingPathComponent("Interview.plain-transcript.txt"))
+        try expect(plainText.contains("--- 1. Interview.mov ---"), "Plain text should head each part with its source file.")
+        try expect(plainText.contains("--- 2. Lecture 2.m4a ---"), "Plain text should head every part with its source file.")
+
+        let timestampedText = try String(contentsOf: temporaryDirectory.appendingPathComponent("Interview.transcript.txt"))
+        try expect(
+            timestampedText.contains("Sources: Interview.mov, Lecture 2.m4a"),
+            "Timestamped text should list every source of a combined transcript."
+        )
+
+        let srt = try String(contentsOf: temporaryDirectory.appendingPathComponent("Interview.transcript.srt"))
+        try expect(
+            srt.contains("00:00:05,700 --> 00:00:07,700"),
+            "Combined SRT cues should run on one continuous timeline."
+        )
+    }
+
+    private static func testTranscriptLinkerWritesCombinedManifestForEverySource() throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        let mediaDirectory = temporaryDirectory.appendingPathComponent("Media", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
+
+        let first = mediaDirectory.appendingPathComponent("Interview.mov")
+        let second = mediaDirectory.appendingPathComponent("Lecture 2.m4a")
+        for url in [first, second] {
+            try Data("audio".utf8).write(to: url)
+        }
+
+        let merged = try TranscriptMerger.merge([
+            TranscriptPart(sourceName: "Interview.mov", transcript: makeTranscript()),
+            TranscriptPart(sourceName: "Lecture 2.m4a", transcript: makeSecondTranscriptPart())
+        ])
+
+        let transcriptDirectory = temporaryDirectory.appendingPathComponent("Interview", isDirectory: true)
+        try FileManager.default.createDirectory(at: transcriptDirectory, withIntermediateDirectories: true)
+        let transcriptURL = transcriptDirectory.appendingPathComponent("Interview.plain-transcript.txt")
+        try Data("combined".utf8).write(to: transcriptURL)
+
+        let linker = TranscriptLinker()
+        let manifestURL = linker.manifestURL(for: first, outputDirectory: transcriptDirectory)
+        let sourcePaths = [first.standardizedFileURL.path, second.standardizedFileURL.path]
+        let sourceNames = ["Interview.mov", "Lecture 2.m4a"]
+
+        func metadata(for sourceURL: URL, transcriptURLs: [URL]) -> TranscriptLinkMetadata {
+            var metadata = linker.metadata(
+                for: merged,
+                sourceURL: sourceURL,
+                transcriptURLs: transcriptURLs,
+                manifestURL: manifestURL,
+                modelIdentifier: WhisperModelPreset.fastMultilingual.id,
+                sourcePaths: sourcePaths,
+                sourceNames: sourceNames
+            )
+            metadata.transcriptPaths = transcriptURLs.map { $0.standardizedFileURL.path }
+            return metadata
+        }
+
+        let manifest = try linker.write(metadata(for: first, transcriptURLs: [transcriptURL]))
+        linker.writeSourceSidecar(metadata(for: second, transcriptURLs: [transcriptURL, manifest]))
+
+        // Either source rediscovers the one combined transcript.
+        try expect(
+            linker.existingLink(for: first)?.primaryTranscriptPath == transcriptURL.path,
+            "The first source should find the combined transcript."
+        )
+        try expect(
+            linker.existingLink(for: second)?.primaryTranscriptPath == transcriptURL.path,
+            "Every part source should find the combined transcript."
+        )
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(
+            TranscriptLinkMetadata.self,
+            from: try Data(contentsOf: manifest)
+        )
+        try expect(decoded.schemaVersion == TranscriptLinkMetadata.currentSchemaVersion, "Combined manifests should use the current schema.")
+        try expect(decoded.sourcePaths == sourcePaths, "The manifest should record every combined source path.")
+        try expect(decoded.sourceNames == sourceNames, "The manifest should record every combined source name.")
+    }
+
+    private static func testTranscriptDecodesWithoutSourceNames() throws {
+        // Dates are written as seconds since 2001 by the default Codable date
+        // strategy, so this stands in for a transcript JSON from an older Tare.
+        let json = """
+        {"sourceName":"Interview.mov","createdAt":-978307200,"localeIdentifier":"en_US","fullText":"Hello.","segments":[]}
+        """
+        let decoded = try JSONDecoder().decode(Transcript.self, from: Data(json.utf8))
+        try expect(decoded.sourceNames.isEmpty, "Transcripts written before combined transcripts should decode without source names.")
+    }
+
+    /// A second recording, deliberately starting before the first part's speech
+    /// ends, so the merge's timeline arithmetic is actually under test.
+    private static func makeSecondTranscriptPart() -> Transcript {
+        Transcript(
+            sourceName: "Lecture 2.m4a",
+            createdAt: Date(timeIntervalSince1970: 600),
+            localeIdentifier: "en_US",
+            fullText: "Third sentence.",
+            segments: [
+                TranscriptSegment(
+                    index: 1,
+                    startTime: 0.5,
+                    duration: 2.0,
+                    text: "Third sentence.",
+                    words: [
+                        TranscriptWord(index: 1, startTime: 0.5, duration: 1.0, text: "Third", probability: 0.95),
+                        TranscriptWord(index: 2, startTime: 1.5, duration: 1.0, text: "sentence.", probability: 0.94)
+                    ]
+                )
+            ]
+        )
     }
 
     private static func makeTranscript() -> Transcript {
@@ -1484,6 +2374,24 @@ enum TranscriberCoreSmokeTests {
     }
 }
 
+
+private final class ProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [GeminiTranscriptionProgress] = []
+
+    func record(_ progress: GeminiTranscriptionProgress) {
+        lock.lock()
+        defer { lock.unlock() }
+        entries.append(progress)
+    }
+
+    func snapshot() -> [GeminiTranscriptionProgress] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries
+    }
+}
+
 private final class GeminiMockURLProtocol: URLProtocol {
     enum ModelLookupMode {
         case available
@@ -1491,7 +2399,27 @@ private final class GeminiMockURLProtocol: URLProtocol {
         case unauthorized
     }
 
+    /// What the mock's interactions endpoint answers with. `.standard` follows
+    /// `includeWordAnnotations`; the others are reply shapes seen or feared in
+    /// production.
+    enum InteractionMode {
+        case standard
+        case outputTextOnly
+        case stepsOnly
+        case emptyOutputText
+        case inProgress
+        case noTextNodes
+        case notAnObject
+        case emptyBody
+        case failed
+    }
+
     static private(set) var interactionBodies: [Data] = []
+    static private(set) var uploadCount = 0
+    static var interactionMode: InteractionMode = .standard
+    /// The first N interactions answer with an empty reply, then replies turn
+    /// normal, as when Google rejects a long span but accepts shorter ones.
+    static var emptyReplyCount = 0
     static private(set) var interactionRequestCount = 0
     static private(set) var recordedAPIKeys: [String] = []
     static private(set) var uploadAPIKeys: [String] = []
@@ -1504,6 +2432,9 @@ private final class GeminiMockURLProtocol: URLProtocol {
     static func reset() {
         interactionBodies = []
         interactionRequestCount = 0
+        uploadCount = 0
+        interactionMode = .standard
+        emptyReplyCount = 0
         recordedAPIKeys = []
         uploadAPIKeys = []
         uploadContentTypes = []
@@ -1561,6 +2492,7 @@ private final class GeminiMockURLProtocol: URLProtocol {
                 body = Data()
             }
         case ("POST", "/upload-session"):
+            Self.uploadCount += 1
             Self.uploadAPIKeys.append(request.value(forHTTPHeaderField: "x-goog-api-key") ?? "")
             Self.uploadContentTypes.append(request.value(forHTTPHeaderField: "Content-Type") ?? "")
             statusCode = 200
@@ -1602,6 +2534,29 @@ private final class GeminiMockURLProtocol: URLProtocol {
     override func stopLoading() {}
 
     private static func interactionResponse() -> Data {
+        if interactionRequestCount <= emptyReplyCount {
+            return Data(#"{"status":"completed","usage":{"total_output_tokens":0}}"#.utf8)
+        }
+        switch interactionMode {
+        case .standard:
+            break
+        case .outputTextOnly:
+            return Data(#"{"status":"completed","output_text":"Hello world"}"#.utf8)
+        case .stepsOnly:
+            return Data(#"{"status":"completed","steps":[{"content":[{"type":"text","text":"Hello world"}]}]}"#.utf8)
+        case .emptyOutputText:
+            return Data(#"{"status":"completed","output_text":"   ","steps":[{"content":[]}]}"#.utf8)
+        case .inProgress:
+            return Data(#"{"status":"in_progress"}"#.utf8)
+        case .noTextNodes:
+            return Data(#"{"status":"completed","steps":[{"content":[{"type":"thought","summary":"nothing"}]}]}"#.utf8)
+        case .notAnObject:
+            return Data(#"["unexpected"]"#.utf8)
+        case .emptyBody:
+            return Data(#"{}"#.utf8)
+        case .failed:
+            return Data(#"{"status":"failed","error":{"message":"mock provider failure"}}"#.utf8)
+        }
         if includeWordAnnotations {
             return Data(#"{"status":"completed","output_text":"Hello world","steps":[{"content":[{"type":"word_info","text":"Hello","start_offset":{"seconds":"0","nanos":100000000},"end_offset":"0.45s"},{"type":"word_info","text":"world","start_offset":"0.50s","end_offset":"0.90s"}]}]}"#.utf8)
         }

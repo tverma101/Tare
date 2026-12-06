@@ -7,28 +7,45 @@ struct TareApp: App {
     @StateObject private var store = TranscriptionStore()
 
     var body: some Scene {
-        WindowGroup("Tare") {
+        // A single Window rather than a WindowGroup. The app declares audio and
+        // video document types, and a WindowGroup opened one new empty window per
+        // file sent to it — opening 40 files from Finder produced 40 windows.
+        Window("Tare", id: "main") {
             ContentView(store: store)
-                .frame(minWidth: 980, minHeight: 620)
+                .frame(minWidth: 820, minHeight: 560)
+                // SwiftUI owns the open-files event, so the AppDelegate's
+                // application(_:open:) is never delivered and files sent to the
+                // app — Finder's Open With, a Dock drop, or
+                // `open -a Tare <files>` — used to arrive nowhere. This is the
+                // path that actually receives them.
+                .onOpenURL { url in
+                    store.addFiles([url])
+                }
         }
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    store.page = .settings(.general)
+                }
+                .keyboardShortcut(",", modifiers: [.command])
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("Add Files...") {
                     store.presentFilePicker()
                 }
                 .keyboardShortcut("o", modifiers: [.command])
 
-                Button(store.isRunning ? "Cancel Batch" : "Start Batch") {
-                    store.isRunning ? store.cancelBatch() : store.startBatch()
+                Button(store.isRunning || store.isPreparingModel ? "Cancel Batch" : "Start Batch") {
+                    if store.isRunning || store.isPreparingModel {
+                        store.cancelBatch()
+                    } else {
+                        store.startBatch()
+                    }
                 }
                 .keyboardShortcut(.return, modifiers: [.command])
-                .disabled(!store.canStart && !store.isRunning)
+                .disabled(!store.canStart && !store.isRunning && !store.isPreparingModel)
             }
-        }
-
-        Settings {
-            SettingsView(store: store)
-                .frame(width: 420)
         }
     }
 }
@@ -36,7 +53,12 @@ struct TareApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+
+        // Deliberately no NSApp.activate() here. macOS already brings a regular
+        // app forward when the user clicks its window or its Dock icon. Calling
+        // activate on launch yanked focus away from whatever the user was doing
+        // — for example when a Finder Quick Action or a script started Tare, or
+        // during an automated build-and-capture run.
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

@@ -1,46 +1,30 @@
 import SwiftUI
 import TranscriberCore
 
-struct DetailView: View {
-    @ObservedObject var store: TranscriptionStore
-
+/// Shown in the details panel when nothing is selected.
+struct DetailPlaceholderView: View {
     var body: some View {
-        Group {
-            if let job = store.selectedJob {
-                JobDetailView(store: store, job: job)
-            } else {
-                EmptyQueueView(store: store)
-            }
+        VStack(spacing: Space.close) {
+            Image(systemName: "text.alignleft")
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(Palette.textTertiary)
+                .accessibilityHidden(true)
+
+            Text("No file selected")
+                .font(Typography.sectionHeader)
+
+            Text("Choose a file in the queue to read its transcript and open its files.")
+                .font(Typography.caption)
+                .foregroundStyle(Palette.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
-    }
-}
-
-private struct EmptyQueueView: View {
-    @ObservedObject var store: TranscriptionStore
-
-    var body: some View {
-        VStack(spacing: 18) {
-            Image(systemName: store.dropIsTargeted ? "arrow.down.doc.fill" : "film.stack")
-                .font(.system(size: 56, weight: .regular))
-                .foregroundStyle(store.dropIsTargeted ? .blue : .secondary)
-
-            Text(store.dropIsTargeted ? "Drop to Add" : "No Files")
-                .font(.title2)
-                .fontWeight(.semibold)
-
-            Button {
-                store.presentFilePicker()
-            } label: {
-                Label("Add Files", systemImage: "plus")
-            }
-            .controlSize(.large)
-
-        }
+        .padding(Space.page)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
-private struct JobDetailView: View {
+struct JobDetailView: View {
     @ObservedObject var store: TranscriptionStore
     let job: TranscriptionJob
 
@@ -50,19 +34,55 @@ private struct JobDetailView: View {
 
             Divider()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    JobStatusCard(store: store, job: job)
+            if let text = readableText {
+                // A lecture is thousands of words. It gets the whole pane in a
+                // real scrolling, searchable text view instead of a capped
+                // preview inside another scroller.
+                TranscriptReader(text: text)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.page) {
+                        JobStatusCard(store: store, job: job)
 
-                    TranscriptOutputView(job: job)
-
-                    ExportOptionsView(store: store)
-
-                    OutputFilesView(store: store, job: job)
+                        Text(emptyStateDetail)
+                            .font(Typography.body)
+                            .foregroundStyle(Palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(Space.page)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            if !job.outputURLs.isEmpty {
+                Divider()
+                OutputFilesBar(store: store, job: job)
+            }
+        }
+    }
+
+    /// Text is only shown for work that is finished or still current, so a failed
+    /// or cancelled run does not present a previous attempt's output as this
+    /// one's result.
+    private var readableText: String? {
+        guard job.status == .completed || job.status == .exporting,
+              let text = job.transcript?.fullText, !text.isEmpty else { return nil }
+        return text
+    }
+
+    private var emptyStateDetail: String {
+        switch job.status {
+        case .queued:
+            return "Press Transcribe to create the transcript for this file."
+        case .extractingAudio, .transcribing, .exporting:
+            return "The transcript appears here when the file finishes."
+        case .failed:
+            return "No transcript was produced. Fix the problem above, then choose Retry."
+        case .cancelled:
+            return "This file was stopped before it finished. Choose Requeue, then press Transcribe."
+        case .completed:
+            return "The model returned no text for this file. It may be silent."
         }
     }
 }
@@ -71,9 +91,13 @@ private struct DetailHeader: View {
     @ObservedObject var store: TranscriptionStore
     let job: TranscriptionJob
 
+    private static func isVideo(_ url: URL) -> Bool {
+        ["mp4", "m4v", "mov", "mkv", "avi", "webm"].contains(url.pathExtension.lowercased())
+    }
+
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "film")
+            Image(systemName: Self.isVideo(job.sourceURL) ? "film" : "waveform")
                 .font(.title3)
                 .foregroundStyle(.secondary)
 
@@ -82,24 +106,14 @@ private struct DetailHeader: View {
                     .font(.headline)
                     .lineLimit(1)
 
-                Text(job.sourceURL.deletingLastPathComponent().path)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-
-                if let linkedTranscriptURL = job.linkedTranscriptURL {
-                    Button {
-                        store.reveal(linkedTranscriptURL)
-                    } label: {
-                        Label(
-                            "Linked transcript: \(linkedTranscriptURL.lastPathComponent)",
-                            systemImage: "link"
-                        )
-                    }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .lineLimit(1)
-                }
+                Label(
+                    "From \(FolderName.display(job.sourceURL.deletingLastPathComponent()))",
+                    systemImage: "folder"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help(job.sourceURL.deletingLastPathComponent().path)
             }
 
             Spacer()
@@ -108,10 +122,12 @@ private struct DetailHeader: View {
                 store.reveal(job.sourceURL)
             } label: {
                 Label("Reveal", systemImage: "magnifyingglass")
+                    .labelStyle(.iconOnly)
             }
+            .help("Reveal the source file in Finder")
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.horizontal, Space.page)
+        .padding(.vertical, Space.group)
     }
 }
 
@@ -120,10 +136,16 @@ private struct JobStatusCard: View {
     let job: TranscriptionJob
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let presentation = StatePresentation.forJob(job)
+
+        VStack(alignment: .leading, spacing: Space.close) {
             HStack {
-                Text(job.status.displayName)
-                    .font(.headline)
+                presentation.symbolView(size: 15)
+                    .frame(width: 20, alignment: .center)
+
+                Text(presentation.title)
+                    .font(Typography.sectionHeader)
+                    .foregroundStyle(Palette.textPrimary)
 
                 Spacer()
 
@@ -131,12 +153,34 @@ private struct JobStatusCard: View {
                     Button {
                         store.retrySelectedJob()
                     } label: {
-                        Label("Retry", systemImage: "arrow.clockwise")
+                        Label(job.status == .cancelled ? "Requeue" : "Retry", systemImage: "arrow.clockwise")
                     }
+                    .help(store.isRunning
+                        ? "Return this job to the queue. It will run when you press Start again."
+                        : "Return this job to the queue, then press Start.")
                 }
             }
 
-            ProgressView(value: job.progress)
+            if job.status != .completed {
+                ProgressView(value: job.progress)
+                    .accessibilityLabel("\(job.displayName) progress")
+                    .accessibilityValue(progressDescription)
+            }
+
+            if let chunks = job.chunkProgress, chunks.total > 1 {
+                Text("Chunk \(chunks.completed) of \(chunks.total)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            if let group = store.groupInfo(for: job) {
+                Label(
+                    "Part \(group.position) of \(group.total) in one combined transcript",
+                    systemImage: "square.stack.3d.up"
+                )
+                .font(Font.caption)
+                .foregroundStyle(.secondary)
+            }
 
             JobTimingView(job: job)
 
@@ -148,11 +192,19 @@ private struct JobStatusCard: View {
                 } icon: {
                     Image(systemName: "exclamationmark.triangle")
                 }
-                .foregroundStyle(.red)
+                .foregroundStyle(Palette.danger)
             }
         }
-        .padding(14)
+        .padding(Space.group)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var progressDescription: String {
+        var parts = [job.status.displayName, "\(Int((job.progress * 100).rounded())) percent"]
+        if let chunks = job.chunkProgress, chunks.total > 1 {
+            parts.append("chunk \(chunks.completed) of \(chunks.total)")
+        }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -161,36 +213,59 @@ private struct JobTimingView: View {
 
     var body: some View {
         if let startedAt = job.startedAt {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                let referenceDate = job.completedAt ?? context.date
-                let elapsed = max(0, referenceDate.timeIntervalSince(startedAt))
-
-                HStack(spacing: 14) {
-                    Label("Elapsed \(formatDuration(elapsed))", systemImage: "timer")
-
-                    if let completedAt = job.completedAt {
-                        Text("Finished \(completedAt.formatted(date: .omitted, time: .shortened))")
-                    } else if let remaining = estimatedRemaining(elapsed: elapsed) {
-                        Label("ETA \(formatDuration(remaining))", systemImage: "hourglass")
-                    } else {
-                        Label("ETA estimating", systemImage: "hourglass")
-                    }
-
-                    Spacer()
+            if job.status.isTerminal, let completedAt = job.completedAt {
+                // A finished job must not keep a 1 Hz redraw loop alive.
+                timingRow(
+                    elapsed: max(0, completedAt.timeIntervalSince(startedAt)),
+                    finished: completedAt
+                )
+            } else {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    timingRow(elapsed: max(0, context.date.timeIntervalSince(startedAt)))
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
             }
         }
     }
 
+    private func timingRow(elapsed: TimeInterval, finished: Date? = nil) -> some View {
+        HStack(spacing: 14) {
+            Label("Elapsed \(Self.formatDuration(elapsed))", systemImage: "timer")
+
+            if let finished {
+                Text("Finished \(finished.formatted(date: .omitted, time: .shortened))")
+                    .frame(width: Self.etaWidth, alignment: .leading)
+            } else if let remaining = estimatedRemaining(elapsed: elapsed) {
+                Label("ETA \(Self.formatDuration(remaining))", systemImage: "hourglass")
+                    .frame(width: Self.etaWidth, alignment: .leading)
+            } else {
+                // A fixed-width slot keeps the row from jumping when the estimate
+                // resolves, since the text itself changes width.
+                Text("ETA —")
+                    .foregroundStyle(.tertiary)
+                    .frame(width: Self.etaWidth, alignment: .leading)
+            }
+
+            Spacer()
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
+    }
+
+    private static let etaWidth: CGFloat = 96
+
+    /// Extrapolates from measured progress.
+    ///
+    /// Progress used to sit at a fixed 20% for the whole local transcription, so
+    /// this returned a constant multiple of elapsed time — an estimate that could
+    /// never converge. It is only meaningful once real per-chunk progress exists.
     private func estimatedRemaining(elapsed: TimeInterval) -> TimeInterval? {
         guard !job.status.isTerminal else { return nil }
         guard job.progress > 0.03, job.progress < 1 else { return nil }
+        guard job.chunkProgress != nil || job.status == .exporting else { return nil }
         return max(0, elapsed * (1 - job.progress) / job.progress)
     }
 
-    private func formatDuration(_ seconds: TimeInterval) -> String {
+    private static func formatDuration(_ seconds: TimeInterval) -> String {
         let rounded = max(0, Int(seconds.rounded()))
         let hours = rounded / 3600
         let minutes = (rounded % 3600) / 60
@@ -206,218 +281,104 @@ private struct JobTimingView: View {
     }
 }
 
-private struct ExportOptionsView: View {
-    @ObservedObject var store: TranscriptionStore
+/// The finished transcript, in a native text view.
+///
+/// SwiftUI `Text` lays out its whole string eagerly, which is slow and heavy for
+/// a lecture-length transcript. `NSTextView` lays out lazily, scrolls smoothly,
+/// supports selection, and gives ⌘F find for free.
+struct TranscriptReader: View {
+    let text: String
+
+    private var wordCount: Int {
+        text.split(whereSeparator: \.isWhitespace).count
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(spacing: 0) {
             HStack {
-                Label("Export", systemImage: "square.and.arrow.down")
-                    .font(.headline)
-
+                Text("Transcript")
+                    .font(Typography.sectionHeader)
                 Spacer()
-
-                Toggle("Batch Folder", isOn: $store.createBatchFolder)
-                    .toggleStyle(.checkbox)
-
-                Button {
-                    store.revealOutputDirectory()
-                } label: {
-                    Label("Show in Finder", systemImage: "folder")
-                }
-
-                Button {
-                    store.presentOutputDirectoryPicker()
-                } label: {
-                    Label("Choose", systemImage: "folder.badge.gearshape")
-                }
+                Text("\(wordCount.formatted()) words · ⌘F to search")
+                    .font(Typography.caption)
+                    .foregroundStyle(Palette.textSecondary)
             }
+            .padding(.horizontal, Space.page)
+            .padding(.vertical, Space.close)
 
-            Text(store.currentOutputDirectory.path)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            Divider()
 
-            Text(store.lastOutputDirectory == nil
-                 ? "Each batch gets its own named folder inside the configured output location."
-                 : "Current batch output folder. Choose a different root in Settings if needed.")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-
-            RecognitionSettingsView(store: store)
-
-            Toggle("Save Plain Transcript", isOn: Binding(
-                get: { store.savesTextTranscript },
-                set: { store.setTextTranscriptEnabled($0) }
-            ))
-            .toggleStyle(.checkbox)
-
-            Toggle("Save Timestamped Transcript", isOn: Binding(
-                get: { store.savesTimestampedTranscript },
-                set: { store.setTimestampedTranscriptEnabled($0) }
-            ))
-            .toggleStyle(.checkbox)
-        }
-        .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-    }
-}
-
-private struct TranscriptOutputView: View {
-    let job: TranscriptionJob
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Transcript output", systemImage: "text.alignleft")
-                        .font(.headline)
-                    Text("Your transcribed text appears here.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Text(transcriptState)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if let transcript = job.transcript, !transcript.fullText.isEmpty {
-                ScrollView(.vertical) {
-                    Text(transcript.fullText)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.trailing, 4)
-                }
-                .frame(maxWidth: .infinity, minHeight: 140, maxHeight: 280, alignment: .topLeading)
-                .scrollIndicators(.automatic)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label(emptyStateTitle, systemImage: emptyStateIcon)
-                        .font(.body.weight(.medium))
-                    Text(emptyStateDetail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var transcriptState: String {
-        if let transcript = job.transcript, !transcript.fullText.isEmpty {
-            return "Ready"
-        }
-
-        switch job.status {
-        case .queued:
-            return "Not started"
-        case .extractingAudio, .transcribing, .exporting:
-            return "In progress"
-        case .failed:
-            return "Needs attention"
-        case .cancelled:
-            return "Cancelled"
-        case .completed:
-            return "No text"
-        }
-    }
-
-    private var emptyStateTitle: String {
-        switch job.status {
-        case .queued:
-            return "Ready to transcribe"
-        case .extractingAudio, .transcribing, .exporting:
-            return "Transcript will appear here"
-        case .failed:
-            return "No transcript was produced"
-        case .cancelled:
-            return "Transcription was cancelled"
-        case .completed:
-            return "No transcript text available"
-        }
-    }
-
-    private var emptyStateDetail: String {
-        switch job.status {
-        case .queued:
-            return "Choose Start above to create the transcript for this file."
-        case .extractingAudio, .transcribing, .exporting:
-            return "Tare updates this panel when transcription finishes."
-        case .failed:
-            return "Resolve the issue in the status card above, then choose Retry."
-        case .cancelled:
-            return "Choose Retry or Start to run this file again."
-        case .completed:
-            return "The local model returned no transcript text for this file."
-        }
-    }
-
-    private var emptyStateIcon: String {
-        switch job.status {
-        case .failed:
-            return "exclamationmark.triangle"
-        case .cancelled:
-            return "stop.circle"
-        case .queued:
-            return "text.badge.plus"
-        case .extractingAudio, .transcribing, .exporting:
-            return "waveform"
-        case .completed:
-            return "text.magnifyingglass"
+            LargeTextView(text: text)
         }
     }
 }
 
-private struct OutputFilesView: View {
+/// What a produced file is, in words, so no menu has to show file names like
+/// "Name.original-20261004-130918.m4a".
+enum OutputFileKind {
+    /// Files the user has no reason to open: Tare's own bookkeeping.
+    static func isInternal(_ url: URL) -> Bool {
+        url.lastPathComponent.hasSuffix(".tare-link.json")
+    }
+
+    static func title(for url: URL, source: URL) -> String {
+        let name = url.lastPathComponent.lowercased()
+        if name.contains(".original-") { return "Original Backup" }
+        if url.standardizedFileURL == source.standardizedFileURL { return "Original Recording" }
+        switch url.pathExtension.lowercased() {
+        case "srt": return "Subtitles (SRT)"
+        case "vtt": return "Subtitles (VTT)"
+        case "json": return name.contains("word") ? "Word Timings (JSON)" : "Transcript Data (JSON)"
+        case "ttml": return "Apple Music Lyrics (TTML)"
+        case "lrc": return "Lyrics (LRC)"
+        case "mkv", "mp4", "m4v", "mov": return "Video with Subtitles"
+        case "txt": return name.contains("timestamp") ? "Timestamped Transcript" : "Plain Transcript"
+        default: return url.deletingPathExtension().lastPathComponent
+        }
+    }
+
+    /// The file most people want: the plain-text transcript.
+    static func primary(in urls: [URL]) -> URL? {
+        let visible = urls.filter { !isInternal($0) }
+        return visible.first { $0.pathExtension.lowercased() == "txt" && !$0.lastPathComponent.lowercased().contains("timestamp") }
+            ?? visible.first { $0.pathExtension.lowercased() == "txt" }
+            ?? visible.first
+    }
+}
+
+/// Two plain buttons for the transcript, and a short menu for everything else.
+private struct OutputFilesBar: View {
     @ObservedObject var store: TranscriptionStore
     let job: TranscriptionJob
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Files", systemImage: "doc.on.doc")
-                .font(.headline)
+        let primary = OutputFileKind.primary(in: job.outputURLs)
+        let others = job.outputURLs.filter { !OutputFileKind.isInternal($0) && $0 != primary }
 
-            if job.outputURLs.isEmpty {
-                Text("No output yet")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(job.outputURLs, id: \.self) { url in
-                    HStack {
-                        Image(systemName: iconName(for: url))
-                            .foregroundStyle(.secondary)
+        HStack(spacing: Space.close) {
+            Spacer()
 
-                        Text(url.lastPathComponent)
-                            .lineLimit(1)
+            if let primary {
+                Button("Show in Finder") { store.reveal(primary) }
+                    .help("Show \(primary.lastPathComponent) in Finder")
 
-                        Spacer()
+                Button("Open Transcript") { store.open(primary) }
+                    .help("Open \(primary.lastPathComponent)")
+            }
 
-                        Button {
-                            store.reveal(url)
-                        } label: {
-                            Label("Reveal", systemImage: "magnifyingglass")
-                        }
+            if !others.isEmpty {
+                Menu("More") {
+                    ForEach(others, id: \.self) { url in
+                        Button(OutputFileKind.title(for: url, source: job.sourceURL)) { store.reveal(url) }
+                            .help(url.lastPathComponent)
                     }
                 }
+                .menuStyle(.button)
+                .fixedSize()
+                .help("Show another file in Finder")
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private func iconName(for url: URL) -> String {
-        switch url.pathExtension.lowercased() {
-        case "mp4", "m4v", "mkv", "mov":
-            return "film"
-        default:
-            return "doc.text"
-        }
+        .padding(.horizontal, Space.page)
+        .padding(.vertical, Space.close)
     }
 }

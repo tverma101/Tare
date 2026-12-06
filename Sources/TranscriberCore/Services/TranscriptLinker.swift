@@ -71,7 +71,9 @@ public final class TranscriptLinker {
         namingProvider: String? = nil,
         namingModelIdentifier: String? = nil,
         namingStrategy: String? = nil,
-        transcriptDirectoryURL: URL? = nil
+        transcriptDirectoryURL: URL? = nil,
+        sourcePaths: [String]? = nil,
+        sourceNames: [String]? = nil
     ) -> TranscriptLinkMetadata {
         let sourceValues = try? sourceURL.resourceValues(forKeys: [
             .fileSizeKey,
@@ -98,7 +100,9 @@ public final class TranscriptLinker {
             namingProvider: namingProvider,
             namingModelIdentifier: namingModelIdentifier,
             namingStrategy: namingStrategy,
-            transcriptDirectoryPath: transcriptDirectoryURL?.standardizedFileURL.path
+            transcriptDirectoryPath: transcriptDirectoryURL?.standardizedFileURL.path,
+            sourcePaths: sourcePaths,
+            sourceNames: sourceNames
         )
     }
 
@@ -126,17 +130,28 @@ public final class TranscriptLinker {
         )
         try manifestData.write(to: manifestURL, options: [.atomic])
 
-        let sidecarURL = URL(fileURLWithPath: metadata.sourceSidecarPath)
-        if sidecarURL.standardizedFileURL.path != manifestURL.standardizedFileURL.path {
-            try? sidecarData.write(to: sidecarURL, options: [.atomic])
-        }
+        writeSourceSidecar(metadata)
 
         return manifestURL
     }
 
+    /// Writes only the hidden pointer beside the source media.
+    ///
+    /// A combined transcript is shared by several sources, so each of them gets
+    /// its own pointer to the same result while the visible manifest stays
+    /// written once. Best-effort, for the same reason `write` is: a read-only
+    /// media directory must not fail a completed transcription.
+    public func writeSourceSidecar(_ metadata: TranscriptLinkMetadata) {
+        guard let sidecarData = try? compactEncoder.encode(metadata) else { return }
+        let sidecarURL = URL(fileURLWithPath: metadata.sourceSidecarPath)
+        if sidecarURL.standardizedFileURL.path == URL(fileURLWithPath: metadata.manifestPath).standardizedFileURL.path {
+            return
+        }
+        try? sidecarData.write(to: sidecarURL, options: [.atomic])
+    }
+
     /// Finds a Tare link previously written beside the source media.
     public func existingLink(for sourceURL: URL) -> TranscriptLinkMetadata? {
-        let sourcePath = sourceURL.standardizedFileURL.path
         let sourceDirectory = sourceURL.deletingLastPathComponent()
         var candidates = [sourceSidecarURL(for: sourceURL)]
 
@@ -161,13 +176,65 @@ public final class TranscriptLinker {
                 continue
             }
 
-            let samePath = metadata.sourcePath == sourcePath
-            let sameName = metadata.sourceName.caseInsensitiveCompare(sourceURL.lastPathComponent) == .orderedSame
-            guard samePath || sameName else { continue }
+            guard metadata.covers(sourceURL: sourceURL) else { continue }
             return metadata
         }
 
         return nil
+    }
+
+    /// Finds links for several sources at once, listing each parent directory a
+    /// single time instead of once per file.
+    ///
+    /// Importing a large folder would otherwise repeat the same directory
+    /// enumeration and pointer decode for every file in it.
+    public func existingLinks(for sourceURLs: [URL]) -> [URL: TranscriptLinkMetadata] {
+        let sourcesByDirectory = Dictionary(grouping: sourceURLs) {
+            $0.deletingLastPathComponent().standardizedFileURL.path
+        }
+
+        var candidatesByDirectory: [String: [URL]] = [:]
+        for (directory, sources) in sourcesByDirectory {
+            var candidates = sources.map { sourceSidecarURL(for: $0) }
+
+            if let contents = try? fileManager.contentsOfDirectory(
+                at: URL(fileURLWithPath: directory),
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) {
+                candidates.append(contentsOf: contents.filter {
+                    $0.pathExtension.lowercased() == "json"
+                        && $0.lastPathComponent.hasSuffix(".tare-link.json")
+                })
+            }
+
+            candidatesByDirectory[directory] = candidates
+        }
+
+        var resolved: [URL: TranscriptLinkMetadata] = [:]
+        for (directory, sources) in sourcesByDirectory {
+            let candidates = candidatesByDirectory[directory] ?? []
+
+            for sourceURL in sources {
+                var seenPaths = Set<String>()
+
+                for candidate in candidates {
+                    let candidatePath = candidate.standardizedFileURL.path
+                    guard seenPaths.insert(candidatePath).inserted else { continue }
+                    guard let data = try? Data(contentsOf: candidate),
+                          let metadata = try? decoder.decode(TranscriptLinkMetadata.self, from: data),
+                          metadata.schemaVersion <= TranscriptLinkMetadata.currentSchemaVersion else {
+                        continue
+                    }
+
+                    guard metadata.covers(sourceURL: sourceURL) else { continue }
+                    resolved[sourceURL] = metadata
+                    break
+                }
+            }
+        }
+
+        return resolved
     }
 
     public static func audioMetadataComment(for metadata: TranscriptLinkMetadata) -> String {

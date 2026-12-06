@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ExportFormat: String, CaseIterable, Codable, Hashable, Identifiable {
+public enum ExportFormat: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
     case text
     case timestampedText
     case srt
@@ -13,8 +13,21 @@ public enum ExportFormat: String, CaseIterable, Codable, Hashable, Identifiable 
 
     public var id: String { rawValue }
 
+    /// The sidecar files Tare offers as a checkbox.
+    ///
+    /// `captionedVideo` is excluded because it produces or replaces media rather
+    /// than a sidecar file, and is governed by the separate
+    /// "embed subtitles into video sources" setting.
     public static var visibleManualFormats: [ExportFormat] {
-        [.text, .timestampedText]
+        [.text, .timestampedText, .srt, .vtt, .json, .wordTimings, .appleMusicLyrics, .appleMusicTTML]
+    }
+
+    /// Every format written as a file beside the transcript manifest.
+    public static let sidecarFormats: Set<ExportFormat> = Set(visibleManualFormats)
+
+    /// Formats whose output is meaningless without word-level alignment.
+    public var needsWordTimestamps: Bool {
+        requiresWordTimestamps
     }
 
     public var displayName: String {
@@ -71,6 +84,14 @@ public enum ExportFormat: String, CaseIterable, Codable, Hashable, Identifiable 
     }
 }
 
+/// Keeps a batch from reporting success while writing nothing.
+///
+/// The Export panel lets every format be unchecked, which would otherwise leave
+/// a completed job whose only artifact is the link manifest.
+public func isUsableFormatSelection(_ formats: Set<ExportFormat>) -> Bool {
+    !formats.intersection(ExportFormat.sidecarFormats).isEmpty
+}
+
 public struct TranscriptionConfiguration: Hashable {
     public var outputDirectory: URL
     public var localeIdentifier: String
@@ -85,7 +106,7 @@ public struct TranscriptionConfiguration: Hashable {
     public init(
         outputDirectory: URL,
         localeIdentifier: String,
-        modelIdentifier: String = WhisperModelPreset.fastMultilingual.id,
+        modelIdentifier: String = WhisperModelPreset.parakeetV3.id,
         formats: Set<ExportFormat> = [.text],
         attachCaptionedVideoToSource: Bool = true,
         chunkSeconds: Int = 600,

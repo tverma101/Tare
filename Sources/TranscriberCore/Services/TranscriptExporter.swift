@@ -158,6 +158,15 @@ public final class TranscriptExporter {
         }
     }
 
+    /// One source reads as "Source: Name.m4a"; a combined transcript lists
+    /// every source it was built from instead of only the first one.
+    private func sourceHeader(for transcript: Transcript) -> String {
+        guard transcript.sourceNames.count > 1 else {
+            return "Source: \(transcript.sourceName)"
+        }
+        return "Sources: \(transcript.sourceNames.joined(separator: ", "))"
+    }
+
     private func plainTextDocument(for transcript: Transcript) -> String {
         let text = transcript.fullText.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? "" : text + "\n"
@@ -165,7 +174,7 @@ public final class TranscriptExporter {
 
     private func timestampedTextDocument(for transcript: Transcript) -> String {
         var sections: [String] = [
-            "Source: \(transcript.sourceName)",
+            sourceHeader(for: transcript),
             "Locale: \(transcript.localeIdentifier)",
             "Created: \(dateFormatter.string(from: transcript.createdAt))",
             "",
