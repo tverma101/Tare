@@ -41,6 +41,8 @@ enum TranscriberCoreSmokeTests {
             try await testExportsAppleMusicLyricsAndTTML()
             try await testExportsWordTimingsCSV()
             try await testAudioLyricsEmbedderReplacesSourceWithBackup()
+            try await testFailedAttachmentsPreserveExistingWorkingFiles()
+            try testSourceAttachmentChoicePreventsAudioReplacement()
             try testTranscriptLinkerWritesAndReadsManifest()
             try testTranscriptNamingFallbackAndParsing()
             try testOutputFolderPlannerCreatesSemanticFolder()
@@ -64,6 +66,8 @@ enum TranscriberCoreSmokeTests {
         try await testExportsAppleMusicLyricsAndTTML()
         try await testExportsWordTimingsCSV()
         try await testAudioLyricsEmbedderReplacesSourceWithBackup()
+        try await testFailedAttachmentsPreserveExistingWorkingFiles()
+        try testSourceAttachmentChoicePreventsAudioReplacement()
         try testTranscriptLinkerWritesAndReadsManifest()
         try testTranscriptNamingFallbackAndParsing()
         try testOutputFolderPlannerCreatesSemanticFolder()
@@ -307,6 +311,80 @@ enum TranscriberCoreSmokeTests {
         try expect(csv.contains("2,2,4.500,5.200,\"sentence.\",0.9600"), "Word timings CSV second segment row is wrong.")
     }
 
+    /// Simulate a folder belonging to another job or to the user.
+    private static func createExistingWorkingFile(in directory: URL) throws -> URL {
+        let folder = directory.appendingPathComponent(".TareWorking", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let sentinel = folder.appendingPathComponent("do-not-delete.txt")
+        try Data("unrelated bytes".utf8).write(to: sentinel)
+        return sentinel
+    }
+
+    private static func verifyAttachmentCleanup(in directory: URL, sentinel: URL) throws {
+        let contents = try Data(contentsOf: sentinel)
+        try expect(contents == Data("unrelated bytes".utf8), "Attachment changed a pre-existing working folder.")
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        try expect(!remaining.contains { $0.hasPrefix(".TareWorking-") }, "Attachment left its owned staging directory behind.")
+    }
+
+    private static func testFailedAttachmentsPreserveExistingWorkingFiles() async throws {
+        let temporaryDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        // A disposable failing executable models a mux error without touching
+        // real user media or requiring an ffmpeg installation.
+        let failingTool = temporaryDirectory.appendingPathComponent("fail-mux")
+        try "#!/bin/sh\nexit 1\n".write(to: failingTool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failingTool.path)
+        let sentinel = try createExistingWorkingFile(in: temporaryDirectory)
+        let sourceAudio = temporaryDirectory.appendingPathComponent("dummy.m4a")
+        let sourceVideo = temporaryDirectory.appendingPathComponent("dummy.mkv")
+        let sourceBytes = Data("placeholder input".utf8)
+        try sourceBytes.write(to: sourceAudio)
+        try sourceBytes.write(to: sourceVideo)
+
+        do {
+            _ = try await AudioLyricsEmbedder(ffmpegURL: failingTool).attachToSource(
+                sourceURL: sourceAudio,
+                lyrics: "Synthetic text"
+            )
+            throw SmokeTestFailure.failed("Audio attachment should fail with a failing mux tool.")
+        } catch let error as AudioLyricsEmbedderError {
+            guard case .muxFailed = error else { throw error }
+        }
+        try verifyAttachmentCleanup(in: temporaryDirectory, sentinel: sentinel)
+        let audioAfter = try Data(contentsOf: sourceAudio)
+        try expect(audioAfter == sourceBytes, "Failed audio attachment changed its source.")
+
+        do {
+            _ = try await CaptionedVideoExporter(ffmpegURL: failingTool).attachToSource(
+                sourceURL: sourceVideo,
+                captions: "1\n00:00:00,000 --> 00:00:00,100\nSynthetic text\n",
+                localeIdentifier: "en"
+            )
+            throw SmokeTestFailure.failed("Video attachment should fail with a failing mux tool.")
+        } catch let error as CaptionedVideoExporterError {
+            guard case .muxFailed = error else { throw error }
+        }
+        try verifyAttachmentCleanup(in: temporaryDirectory, sentinel: sentinel)
+        let videoAfter = try Data(contentsOf: sourceVideo)
+        try expect(videoAfter == sourceBytes, "Failed video attachment changed its source.")
+    }
+
+    private static func testSourceAttachmentChoicePreventsAudioReplacement() throws {
+        let directory = URL(fileURLWithPath: "/tmp")
+        let source = directory.appendingPathComponent("fixture.m4a")
+        var configuration = TranscriptionConfiguration(
+            outputDirectory: directory,
+            localeIdentifier: "en",
+            attachCaptionedVideoToSource: false
+        )
+        try expect(!configuration.shouldAttachAudioLyrics(to: source), "Attachment off must also protect original audio.")
+        configuration.attachCaptionedVideoToSource = true
+        try expect(configuration.shouldAttachAudioLyrics(to: source), "Attachment on should allow supported audio.")
+        try expect(!configuration.shouldAttachAudioLyrics(to: directory.appendingPathComponent("fixture.wav")), "Attachment on must still reject unsupported containers.")
+    }
+
     private static func testAudioLyricsEmbedderReplacesSourceWithBackup() async throws {
         guard let ffmpegURL = FFmpegAudioExtractor.resolveExecutable(named: "ffmpeg"),
               let ffprobeURL = FFmpegAudioExtractor.resolveExecutable(named: "ffprobe") else {
@@ -343,11 +421,13 @@ enum TranscriberCoreSmokeTests {
             manifestURL: temporaryDirectory.appendingPathComponent("Interview.tare-link.json"),
             modelIdentifier: "gemini-3.5-transcribe"
         )
+        let sentinel = try createExistingWorkingFile(in: temporaryDirectory)
         let result = try await AudioLyricsEmbedder().attachToSource(
             sourceURL: sourceURL,
             lyrics: lyrics,
             linkMetadata: metadata
         )
+        try verifyAttachmentCleanup(in: temporaryDirectory, sentinel: sentinel)
 
         try expect(result.replacedSource, "Audio lyrics embedding should replace the source file with a tagged copy.")
         try expect(result.outputURL.path == sourceURL.path, "Audio lyrics embedding should keep the original source path.")
@@ -765,11 +845,13 @@ enum TranscriberCoreSmokeTests {
         Attached caption.
 
         """
+        let sentinel = try createExistingWorkingFile(in: temporaryDirectory)
         let result = try await CaptionedVideoExporter().attachToSource(
             sourceURL: sourceURL,
             captions: captions,
             localeIdentifier: "en_US"
         )
+        try verifyAttachmentCleanup(in: temporaryDirectory, sentinel: sentinel)
 
         try expect(result.replacedSource, "MKV source should be replaced in place.")
         try expect(result.outputURL.path == sourceURL.path, "Attached output should keep the original source path.")
@@ -831,11 +913,13 @@ enum TranscriberCoreSmokeTests {
         Selectable caption.
 
         """
+        let sentinel = try createExistingWorkingFile(in: temporaryDirectory)
         let result = try await CaptionedVideoExporter().attachToSource(
             sourceURL: sourceURL,
             captions: captions,
             localeIdentifier: "en_US"
         )
+        try verifyAttachmentCleanup(in: temporaryDirectory, sentinel: sentinel)
 
         try expect(!result.replacedSource, "MP4 source should not be replaced with a mov_text subtitle track.")
         try expect(result.outputURL.lastPathComponent == "Source To Attach.captioned.mkv", "MP4 attachment should create an IINA-friendly captioned MKV.")

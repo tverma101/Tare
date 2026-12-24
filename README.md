@@ -38,7 +38,7 @@ Tare does **not** ship model weights or a monolithic Python environment in `Tare
 3. Choose the output location and text-transcript options.
 4. Start the batch.
 
-By default, output goes to `~/Documents/Tare Transcripts`. Finder Quick Actions default to writing beside each source file. Supported embedding behavior depends on the container: audio files can receive lyrics, MKV files can receive subtitle tracks, and MP4/MOV/M4V inputs can produce `.captioned.mkv` copies.
+By default, output goes to `~/Documents/Tare Transcripts`. Finder Quick Actions default to writing beside each source file. With **Add captions or lyrics to source media** enabled, supported audio and MKV sources can be replaced in place (an original backup is kept), and MP4/MOV/M4V inputs can produce `.captioned.mkv` copies. Turn this option off to leave original media unchanged.
 
 See:
 
