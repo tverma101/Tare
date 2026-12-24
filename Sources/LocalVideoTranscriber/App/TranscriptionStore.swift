@@ -2496,7 +2496,7 @@ final class TranscriptionStore: ObservableObject {
             }
         }
 
-        if AudioLyricsEmbedder.canAttachLyrics(to: sourceURL) {
+        if configuration.shouldAttachAudioLyrics(to: sourceURL) {
             let attachedAudio = try await audioLyricsEmbedder.attachToSource(
                 sourceURL: sourceURL,
                 lyrics: exporter.appleMusicLyricsDocument(for: transcript),

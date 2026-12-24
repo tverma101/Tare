@@ -125,6 +125,12 @@ public struct TranscriptionConfiguration: Hashable {
         self.smartNamingEnabled = smartNamingEnabled
     }
 
+    /// Attaching lyrics changes the original audio file, just like attaching
+    /// subtitles can change a video; respect the same source-attachment choice.
+    public func shouldAttachAudioLyrics(to sourceURL: URL) -> Bool {
+        attachCaptionedVideoToSource && AudioLyricsEmbedder.canAttachLyrics(to: sourceURL)
+    }
+
     public var requiresWordTimestamps: Bool {
         // Auto-embedded media needs timed transcript data even when text is the only manual export.
         true

@@ -329,8 +329,8 @@ struct OutputOptionsView: View {
             Toggle("Put each batch in its own folder", isOn: $store.createBatchFolder)
             Toggle("Name transcripts after what is said", isOn: $store.smartTranscriptNamingEnabled)
                 .help("Uses FreeLLMAPI when it is open. Set it up in Settings.")
-            Toggle("Add subtitles to the video files", isOn: $store.attachCaptionedVideoToSource)
-                .help("Replaces the video in place and keeps the original in a backup folder.")
+            Toggle("Add captions or lyrics to source media", isOn: $store.attachCaptionedVideoToSource)
+                .help("May replace supported media in place with a backup of the original, or create a captioned video copy. Off leaves originals unchanged.")
 
             if store.attachCaptionedVideoToSource, store.combineSummary != nil {
                 Label(

@@ -74,17 +74,20 @@ public final class AudioLyricsEmbedder {
         }
 
         let sourceDirectory = sourceURL.deletingLastPathComponent()
+        // Keep staging on the source volume, but own a different directory
+        // for every operation. Never clean up a pre-existing shared folder.
         let workingDirectory = sourceDirectory
-            .appendingPathComponent(".TareWorking", isDirectory: true)
-        try fileManager.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
+            .appendingPathComponent(".TareWorking-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(
+            at: workingDirectory,
+            withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700]
+        )
+        defer { try? fileManager.removeItem(at: workingDirectory) }
 
         let temporaryURL = workingDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension(sourceExtension)
-        defer {
-            try? fileManager.removeItem(at: temporaryURL)
-            try? fileManager.removeItem(at: workingDirectory)
-        }
 
         do {
             _ = try await runner.run(
