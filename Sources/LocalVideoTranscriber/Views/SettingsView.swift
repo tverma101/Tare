@@ -103,9 +103,9 @@ private struct GeneralSettingsPane: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Toggle("Embed subtitles into video sources", isOn: $store.attachCaptionedVideoToSource)
+                Toggle("Add captions or lyrics to source media", isOn: $store.attachCaptionedVideoToSource)
 
-                Text("Replaces the source video in place and keeps the original in an Original Video Backups folder beside it. MP4, MOV and M4V inputs produce a .captioned.mkv instead of editing the original.")
+                Text("Supported audio and MKV inputs may be replaced in place, with the original kept in an Original Audio Backups or Original Video Backups folder beside it. MP4, MOV and M4V inputs produce a .captioned.mkv copy. Turn this off to leave originals unchanged.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
