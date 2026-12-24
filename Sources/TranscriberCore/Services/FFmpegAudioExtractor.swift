@@ -81,7 +81,9 @@ public final class FFmpegAudioExtractor {
         do {
             _ = try await runner.run(
                 executableURL: resolvedFFmpegURL,
-                arguments: arguments
+                arguments: arguments,
+                environment: ProcessRunner.localToolEnvironment(),
+                inheritEnvironment: false
             )
             try validateOutputFile(outputURL)
         } catch let error as FFmpegAudioExtractorError {
@@ -134,7 +136,9 @@ public final class FFmpegAudioExtractor {
         do {
             _ = try await runner.run(
                 executableURL: resolvedFFmpegURL,
-                arguments: arguments
+                arguments: arguments,
+                environment: ProcessRunner.localToolEnvironment(),
+                inheritEnvironment: false
             )
             try validateOutputFile(outputURL)
         } catch let error as FFmpegAudioExtractorError {
@@ -160,7 +164,9 @@ public final class FFmpegAudioExtractor {
                     "-i", audioURL.path,
                     "-f", "null",
                     "-"
-                ]
+                ],
+                environment: ProcessRunner.localToolEnvironment(),
+                inheritEnvironment: false
             )
             guard let duration = Self.parseDuration(from: result.stderr),
                   duration.isFinite,
@@ -190,7 +196,9 @@ public final class FFmpegAudioExtractor {
                     "-af", "silencedetect=noise=-35dB:d=0.35",
                     "-f", "null",
                     "-"
-                ]
+                ],
+                environment: ProcessRunner.localToolEnvironment(),
+                inheritEnvironment: false
             )
         } catch {
             throw FFmpegAudioExtractorError.extractionFailed(error.localizedDescription)
@@ -214,7 +222,9 @@ public final class FFmpegAudioExtractor {
                     "-af", "volumedetect",
                     "-f", "null",
                     "-"
-                ]
+                ],
+                environment: ProcessRunner.localToolEnvironment(),
+                inheritEnvironment: false
             )
 
             return AudioLevelReport(stderr: result.stderr)
@@ -275,7 +285,7 @@ public final class FFmpegAudioExtractor {
         guard let result = try? await runner.run(
             executableURL: executableURL,
             arguments: ["-version"],
-            environment: WhisperTranscriptionService.transcriptionEnvironment(),
+            environment: ProcessRunner.localToolEnvironment(),
             forwardOutput: false,
             inheritEnvironment: false
         ) else {
@@ -329,7 +339,7 @@ public final class FFmpegAudioExtractor {
         _ = try await runner.run(
             executableURL: URL(fileURLWithPath: "/usr/bin/unzip"),
             arguments: ["-q", wheelCopy.path, "-d", temporaryRoot.path],
-            environment: WhisperTranscriptionService.transcriptionEnvironment(),
+            environment: ProcessRunner.localToolEnvironment(),
             forwardOutput: false,
             inheritEnvironment: false
         )

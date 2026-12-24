@@ -50,10 +50,11 @@ See:
 
 ## Privacy and security
 
-- Local transcription runs on the Mac after model files are downloaded.
+- Local transcription runs on the Mac after model files are downloaded. Remote-assisted transcript naming is a separate **off-by-default** opt-in: when enabled, Tare sends the source filename and up to 8,000 characters of transcript text to the configured FreeLLMAPI endpoint during export. The endpoint may route them to a remote model. Disable this feature to keep naming local, using the source filename instead.
 - Gemini transcription uploads audio chunks to Google only after the user selects the cloud model and configures an API key.
 - API keys are stored in the macOS Keychain, not in preferences, transcript files, logs, or release artifacts.
-- Backend subprocesses use a minimized environment so unrelated parent-process secrets are not forwarded.
+- New Gemini failure diagnostics contain only a fixed failure label, HTTP status and response byte count, not the response text. Older versions wrote raw replies under `~/Library/Logs/Tare`; review such files privately before sharing diagnostics.
+- Transcription, model setup, local filename cleanup and FFmpeg subprocesses use allow-listed environments rather than inheriting every parent-process variable. Explicit backend settings, including Hugging Face cache/authentication settings where configured, remain available to the model backend; local filename and multimedia tools do not receive those credentials or model flags.
 - MOSS-Diarize and Canary consume Python supplied by their upstream model repositories. Each is blocked by default unless its own independent opt-in is enabled after review. See [SECURITY.md](SECURITY.md).
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).

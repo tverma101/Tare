@@ -25,7 +25,7 @@ final class TranscriptionStore: ObservableObject {
     }
     @Published var smartTranscriptNamingEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(smartTranscriptNamingEnabled, forKey: Self.smartTranscriptNamingDefaultsKey)
+            UserDefaults.standard.set(smartTranscriptNamingEnabled, forKey: RemoteTranscriptNamingConsent.preferenceKey)
         }
     }
     @Published var attachCaptionedVideoToSource: Bool {
@@ -176,7 +176,7 @@ final class TranscriptionStore: ObservableObject {
     /// Set when the configured output root cannot be created or written.
     @Published private(set) var outputDirectoryError: String?
     @Published private(set) var freeLLMAPIKeyConfigured = false
-    @Published private(set) var freeLLMAPIStatusMessage = "Optional: use the local FreeLLMAPI app for compact transcript names."
+    @Published private(set) var freeLLMAPIStatusMessage = "Optional: allow FreeLLMAPI to name transcripts using their contents."
 
     private var audioExtractor: FFmpegAudioExtractor?
     private var whisperService: WhisperTranscriptionService?
@@ -208,7 +208,6 @@ final class TranscriptionStore: ObservableObject {
     private static let autoScanOnLaunchDefaultsKey = "autoScanOnLaunch"
     private static let autoProcessDiscoveredMKVsDefaultsKey = "autoProcessDiscoveredMKVs"
     private static let createBatchFolderDefaultsKey = "createBatchFolder"
-    private static let smartTranscriptNamingDefaultsKey = "smartTranscriptNaming"
     private static let freeLLMAPIKeyConfiguredDefaultsKey = "freeLLMAPIKeyConfigured"
     private static let attachCaptionedVideoToSourceDefaultsKey = "attachCaptionedVideoToSource"
     private static let localeIdentifierDefaultsKey = "localeIdentifier"
@@ -251,13 +250,7 @@ final class TranscriptionStore: ObservableObject {
             createBatchFolder = true
         }
 
-        if let rawSmartNaming = environment["TARE_SMART_NAMING"] {
-            smartTranscriptNamingEnabled = rawSmartNaming != "0"
-        } else if UserDefaults.standard.object(forKey: Self.smartTranscriptNamingDefaultsKey) != nil {
-            smartTranscriptNamingEnabled = UserDefaults.standard.bool(forKey: Self.smartTranscriptNamingDefaultsKey)
-        } else {
-            smartTranscriptNamingEnabled = true
-        }
+        smartTranscriptNamingEnabled = RemoteTranscriptNamingConsent.isEnabled(environment: environment)
 
         freeLLMAPIKeyConfigured = UserDefaults.standard.bool(forKey: Self.freeLLMAPIKeyConfiguredDefaultsKey)
 
@@ -1445,7 +1438,7 @@ final class TranscriptionStore: ObservableObject {
                 guard let self else { return }
                 self.freeLLMAPIKeyConfigured = true
                 UserDefaults.standard.set(true, forKey: Self.freeLLMAPIKeyConfiguredDefaultsKey)
-                self.freeLLMAPIStatusMessage = "FreeLLMAPI key saved in macOS Keychain. Tare will call it only while an export is running."
+                self.freeLLMAPIStatusMessage = "FreeLLMAPI key saved in macOS Keychain. Remote naming still requires opt-in."
             } catch {
                 self?.freeLLMAPIStatusMessage = error.localizedDescription
             }
@@ -1475,7 +1468,7 @@ final class TranscriptionStore: ObservableObject {
         // once, off the main actor, only when a batch actually starts.
         freeLLMAPIKeyConfigured = UserDefaults.standard.bool(forKey: Self.freeLLMAPIKeyConfiguredDefaultsKey)
         if freeLLMAPIKeyConfigured {
-            freeLLMAPIStatusMessage = "Ready for on-demand compact naming. FreeLLMAPI must already be open; Tare never starts a server."
+            freeLLMAPIStatusMessage = "Key ready. Enable remote-assisted names if you want to send a transcript excerpt to FreeLLMAPI; Tare never starts a server."
         } else {
             freeLLMAPIStatusMessage = "Optional: save a FreeLLMAPI unified key to name transcripts from their contents."
         }
@@ -1488,7 +1481,7 @@ final class TranscriptionStore: ObservableObject {
             return
         }
         NSWorkspace.shared.open(appURL)
-        freeLLMAPIStatusMessage = "FreeLLMAPI opened. Tare will use it only during the next export."
+        freeLLMAPIStatusMessage = "FreeLLMAPI opened. Tare uses it during export only when remote naming is allowed."
     }
 
     private func readFreeLLMAPIKey() async -> String? {
@@ -2432,11 +2425,12 @@ final class TranscriptionStore: ObservableObject {
 
         let fallbackNaming = TranscriptNamingService.deterministicSuggestion(for: sourceURL)
         let naming: TranscriptNamingSuggestion
-        if configuration.smartNamingEnabled, let namingAPIKey,
+        if configuration.smartNamingEnabled, smartTranscriptNamingEnabled, let namingAPIKey,
            let suggestion = await transcriptNamingService.suggestName(
                for: transcript,
                sourceURL: sourceURL,
-               apiKey: namingAPIKey
+               apiKey: namingAPIKey,
+               allowRemoteNaming: true
            ) {
             naming = suggestion
         } else {
@@ -2534,11 +2528,12 @@ final class TranscriptionStore: ObservableObject {
 
         let fallbackNaming = TranscriptNamingService.deterministicSuggestion(for: firstPart.sourceURL)
         let naming: TranscriptNamingSuggestion
-        if configuration.smartNamingEnabled, let namingAPIKey,
+        if configuration.smartNamingEnabled, smartTranscriptNamingEnabled, let namingAPIKey,
            let suggestion = await transcriptNamingService.suggestName(
             for: mergedTranscript,
             sourceURL: firstPart.sourceURL,
-            apiKey: namingAPIKey
+            apiKey: namingAPIKey,
+            allowRemoteNaming: true
            ) {
             naming = suggestion
         } else {

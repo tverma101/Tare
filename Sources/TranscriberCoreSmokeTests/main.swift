@@ -43,6 +43,8 @@ enum TranscriberCoreSmokeTests {
             try await testAudioLyricsEmbedderReplacesSourceWithBackup()
             try testTranscriptLinkerWritesAndReadsManifest()
             try testTranscriptNamingFallbackAndParsing()
+            try testRemoteNamingConsentIgnoresLegacyDefault()
+            try await testRemoteNamingDoesNotContactProviderWithoutConsent()
             try testOutputFolderPlannerCreatesSemanticFolder()
             try testAudioLyricsEmbedderOnlyTargetsContainersThatPersistLyrics()
             try await testExporterUsesUniquePathInsteadOfOverwriting()
@@ -66,6 +68,8 @@ enum TranscriberCoreSmokeTests {
         try await testAudioLyricsEmbedderReplacesSourceWithBackup()
         try testTranscriptLinkerWritesAndReadsManifest()
         try testTranscriptNamingFallbackAndParsing()
+        try testRemoteNamingConsentIgnoresLegacyDefault()
+        try await testRemoteNamingDoesNotContactProviderWithoutConsent()
         try testOutputFolderPlannerCreatesSemanticFolder()
         try testAudioLyricsEmbedderOnlyTargetsContainersThatPersistLyrics()
         try await testExporterUsesUniquePathInsteadOfOverwriting()
@@ -89,6 +93,7 @@ enum TranscriberCoreSmokeTests {
         try await testMediaLibraryOrganizerMovesTVEpisodeAndWritesTableOfContents()
         try testFilenameCleanerDecodesResults()
         try testWhisperEnvironmentIncludesHomebrewPath()
+        try testLocalToolEnvironmentDoesNotForwardModelCredentials()
         try testWhisperLanguageSelection()
         try testWhisperModelPresets()
         try testGeminiModelDetectionAndOptions()
@@ -307,6 +312,46 @@ enum TranscriberCoreSmokeTests {
         try expect(csv.contains("2,2,4.500,5.200,\"sentence.\",0.9600"), "Word timings CSV second segment row is wrong.")
     }
 
+    private static func makeEnvironmentCheckingFFmpeg(_ executable: URL, in directory: URL) throws -> URL {
+        let tool = directory.appendingPathComponent("isolated-ffmpeg")
+        let escapedPath = executable.path.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedLogPath = directory.appendingPathComponent("isolated-ffmpeg.log").path
+            .replacingOccurrences(of: "'", with: "'\\''")
+        let script = """
+        #!/bin/sh
+        if [ "${TARE_SMOKE_UNRELATED_SECRET+x}" = x ]; then exit 91; fi
+        if [ "${HF_TOKEN+x}" = x ]; then exit 92; fi
+        printf '%s\\n' "$1" >> '\(escapedLogPath)'
+        exec '\(escapedPath)' "$@"
+        """
+        try script.write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        return tool
+    }
+
+    private static func installSyntheticEnvironmentSentinels() -> () -> Void {
+        let keys = ["TARE_SMOKE_UNRELATED_SECRET", "HF_TOKEN"]
+        let previous = ProcessInfo.processInfo.environment
+        for key in keys { setenv(key, "synthetic-value", 1) }
+        return {
+            for key in keys {
+                if let value = previous[key] { setenv(key, value, 1) }
+                else { unsetenv(key) }
+            }
+        }
+    }
+
+    private static func verifyInheritedSentinel(_ executable: URL, runner: ProcessRunner) async throws {
+        // Confirm the synthetic parent marker would actually reach a process
+        // using the old inherited-environment path before checking embedding.
+        do {
+            _ = try await runner.run(executableURL: executable, arguments: ["-version"])
+            throw SmokeTestFailure.failed("The environment guard did not detect the synthetic parent marker.")
+        } catch let error as ProcessRunnerError {
+            guard case .nonZeroExit(_, let code, _) = error, code == 91 else { throw error }
+        }
+    }
+
     private static func testAudioLyricsEmbedderReplacesSourceWithBackup() async throws {
         guard let ffmpegURL = FFmpegAudioExtractor.resolveExecutable(named: "ffmpeg"),
               let ffprobeURL = FFmpegAudioExtractor.resolveExecutable(named: "ffprobe") else {
@@ -343,7 +388,11 @@ enum TranscriberCoreSmokeTests {
             manifestURL: temporaryDirectory.appendingPathComponent("Interview.tare-link.json"),
             modelIdentifier: "gemini-3.5-transcribe"
         )
-        let result = try await AudioLyricsEmbedder().attachToSource(
+        let isolatedFFmpeg = try makeEnvironmentCheckingFFmpeg(ffmpegURL, in: temporaryDirectory)
+        let restoreSentinels = installSyntheticEnvironmentSentinels()
+        defer { restoreSentinels() }
+        try await verifyInheritedSentinel(isolatedFFmpeg, runner: runner)
+        let result = try await AudioLyricsEmbedder(ffmpegURL: isolatedFFmpeg).attachToSource(
             sourceURL: sourceURL,
             lyrics: lyrics,
             linkMetadata: metadata
@@ -443,6 +492,57 @@ enum TranscriberCoreSmokeTests {
         try expect(parsed?.modelIdentifier == "gpt-oss-120b", "LLM parsing should retain the selected model identifier.")
     }
 
+    private static func testRemoteNamingConsentIgnoresLegacyDefault() throws {
+        let suite = "Tare.RemoteNamingConsent.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            throw SmokeTestFailure.failed("Could not create isolated naming preferences.")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "smartTranscriptNaming")
+        try expect(!RemoteTranscriptNamingConsent.isEnabled(defaults: defaults, environment: [:]),
+                   "The old default-on preference must not count as consent.")
+        try expect(!RemoteTranscriptNamingConsent.isEnabled(defaults: defaults, environment: ["TARE_SMART_NAMING": "1"]),
+                   "The old automation flag must not count as remote-provider consent.")
+        try expect(RemoteTranscriptNamingConsent.isEnabled(defaults: defaults, environment: ["TARE_ALLOW_REMOTE_NAMING": "1"]),
+                   "The new explicit automation consent enables remote naming.")
+        defaults.set(true, forKey: RemoteTranscriptNamingConsent.preferenceKey)
+        try expect(RemoteTranscriptNamingConsent.isEnabled(defaults: defaults, environment: [:]),
+                   "A new explicit stored consent should enable remote naming.")
+        try expect(!RemoteTranscriptNamingConsent.isEnabled(defaults: defaults, environment: ["TARE_SMART_NAMING": "0"]),
+                   "The legacy explicit disable flag still disables remote naming.")
+        defaults.set(false, forKey: RemoteTranscriptNamingConsent.preferenceKey)
+        try expect(!RemoteTranscriptNamingConsent.isEnabled(defaults: defaults, environment: [:]),
+                   "Turning remote naming off must revoke consent for subsequent exports.")
+    }
+
+    private static func testRemoteNamingDoesNotContactProviderWithoutConsent() async throws {
+        NamingMockURLProtocol.requests = []
+        defer { NamingMockURLProtocol.requests = [] }
+        let sessionConfiguration = URLSessionConfiguration.ephemeral
+        sessionConfiguration.protocolClasses = [NamingMockURLProtocol.self]
+        let session = URLSession(configuration: sessionConfiguration)
+        defer { session.invalidateAndCancel() }
+        let service = TranscriptNamingService(
+            configuration: .init(baseURL: URL(string: "https://naming.test/v1")!, preferredModel: "synthetic-model"),
+            session: session
+        )
+        let transcript = Transcript(
+            sourceName: "fixture.m4a",
+            createdAt: Date(timeIntervalSince1970: 0),
+            localeIdentifier: "en",
+            fullText: "Synthetic private transcript marker",
+            segments: []
+        )
+        let sourceURL = URL(fileURLWithPath: "/tmp/fixture.m4a")
+        let disabled = await service.suggestName(for: transcript, sourceURL: sourceURL, apiKey: "fixture-key")
+        try expect(disabled == nil, "A saved key alone must not send remote naming data.")
+        try expect(NamingMockURLProtocol.requests.isEmpty, "Remote naming off must not request a catalog or completion.")
+
+        let enabled = await service.suggestName(for: transcript, sourceURL: sourceURL, apiKey: "fixture-key", allowRemoteNaming: true)
+        try expect(enabled?.title == "Fixture Title", "Explicit opt-in should still support remote-assisted names.")
+        try expect(NamingMockURLProtocol.requests.map(\.path) == ["/v1/chat/completions"], "Opt-in should call only the mocked completion endpoint.")
+    }
+
     private static func testFreeLLMLiveNaming() async throws {
         guard let key = ProcessInfo.processInfo.environment["TARE_FREELLM_API_KEY"], !key.isEmpty else {
             throw SmokeTestFailure.failed("Set TARE_FREELLM_API_KEY for the explicit live smoke test; it never reads Keychain.")
@@ -460,7 +560,8 @@ enum TranscriberCoreSmokeTests {
         guard let suggestion = await service.suggestName(
             for: transcript,
             sourceURL: sourceURL,
-            apiKey: key
+            apiKey: key,
+            allowRemoteNaming: true
         ) else {
             throw SmokeTestFailure.failed("FreeLLMAPI did not return a usable naming suggestion.")
         }
@@ -765,7 +866,11 @@ enum TranscriberCoreSmokeTests {
         Attached caption.
 
         """
-        let result = try await CaptionedVideoExporter().attachToSource(
+        let isolatedFFmpeg = try makeEnvironmentCheckingFFmpeg(ffmpegURL, in: temporaryDirectory)
+        let restoreSentinels = installSyntheticEnvironmentSentinels()
+        defer { restoreSentinels() }
+        try await verifyInheritedSentinel(isolatedFFmpeg, runner: runner)
+        let result = try await CaptionedVideoExporter(ffmpegURL: isolatedFFmpeg).attachToSource(
             sourceURL: sourceURL,
             captions: captions,
             localeIdentifier: "en_US"
@@ -1030,6 +1135,20 @@ enum TranscriberCoreSmokeTests {
         try expect(environment["UNRELATED_API_TOKEN"] == nil, "Whisper environment must not forward unrelated secrets.")
         try expect(environment["TARE_ALLOW_REMOTE_CODE"] == "1", "Explicit MOSS remote-code opt-in should survive the minimized environment.")
         try expect(environment["TARE_ALLOW_CANARY_REMOTE_CODE"] == "1", "Explicit Canary remote-code opt-in should survive the minimized environment.")
+    }
+
+    private static func testLocalToolEnvironmentDoesNotForwardModelCredentials() throws {
+        let environment = ProcessRunner.localToolEnvironment(processEnvironment: [
+            "HOME": "/tmp/tare-home", "PATH": "/tmp/tools", "TMPDIR": "/tmp/tare-tmp",
+            "LC_ALL": "C", "HF_TOKEN": "synthetic-value", "HF_HOME": "/tmp/model-cache",
+            "TARE_ALLOW_REMOTE_CODE": "1", "UNRELATED_API_TOKEN": "synthetic-value"
+        ])
+        try expect(environment["HOME"] == "/tmp/tare-home", "Local tools should retain HOME.")
+        try expect(environment["TMPDIR"] == "/tmp/tare-tmp", "Local tools should retain TMPDIR.")
+        try expect(environment["LC_ALL"] == "C", "Local tools should retain locale.")
+        try expect(environment["PATH"]?.contains("/tmp/tools") == true, "Local tools should retain the configured PATH.")
+        try expect(Set(environment.keys) == Set(["HOME", "PATH", "TMPDIR", "LC_ALL"]),
+                   "Local tools must not receive model credentials, flags or unrelated secrets.")
     }
 
     private static func testWhisperLanguageSelection() throws {
@@ -1733,16 +1852,16 @@ enum TranscriberCoreSmokeTests {
         // The failure text must point at the log that the next test checks exists.
         try expect(
             (GeminiTranscriptionError.emptyResponse.errorDescription ?? "").contains("~/Library/Logs/Tare"),
-            "The empty-reply message should say where the raw reply was saved."
+            "The empty-reply message should say where metadata-only diagnostics may be found."
         )
         try expect(
             (GeminiTranscriptionError.incompleteResponse.errorDescription ?? "").contains("~/Library/Logs/Tare"),
-            "The incomplete-reply message should say where the raw reply was saved."
+            "The incomplete-reply message should say where metadata-only diagnostics may be found."
         )
     }
 
-    /// An unparseable reply must leave exactly one readable log with the status
-    /// and body, never the API key, and a good run must leave nothing behind.
+    /// An unparseable reply may leave a metadata-only private log, never the
+    /// raw body or API key; a good run must leave nothing behind.
     private static func testGeminiDiagnosticLogWithMockAPI() async throws {
         guard hasFFmpegTools else {
             print("Skipping Gemini diagnostic log test because ffmpeg or ffprobe is missing")
@@ -1789,8 +1908,14 @@ enum TranscriberCoreSmokeTests {
         let contents = try String(contentsOf: written[0], encoding: .utf8)
         try expect(contents.contains("HTTP status: 200"), "The diagnostic log should record the HTTP status.")
         try expect(contents.contains("Failure:"), "The diagnostic log should record which failure it was.")
-        try expect(contents.contains(#""status":"completed""#), "The diagnostic log should contain the raw reply body.")
+        try expect(contents.contains("Body bytes:"), "The diagnostic log should retain response length.")
+        try expect(contents.contains("Response content omitted."), "The diagnostic log should explain that content was deliberately omitted.")
+        try expect(!contents.contains(#""status":"completed""#), "The diagnostic log must not contain raw response JSON.")
+        try expect(!contents.contains("SYNTHETIC_PRIVATE_REPLY_MARKER"), "The diagnostic log must not contain provider-controlled private text.")
+        try expect(!contents.contains("SYNTHETIC_PRIVATE_HEADER_MARKER"), "The diagnostic log must not contain arbitrary provider-controlled headers.")
         try expect(!contents.contains(apiKey), "The diagnostic log must never contain the API key.")
+        let permissions = try FileManager.default.attributesOfItem(atPath: written[0].path)[.posixPermissions] as? NSNumber
+        try expect(permissions?.intValue == 0o600, "Diagnostic file permissions should be owner-only.")
 
         // An unwritable log location must not turn a parse failure into a crash
         // or hide the real error.
@@ -1902,7 +2027,11 @@ enum TranscriberCoreSmokeTests {
             ]
         )
 
-        let extractor = try FFmpegAudioExtractor()
+        let isolatedFFmpeg = try makeEnvironmentCheckingFFmpeg(ffmpegURL, in: temporaryDirectory)
+        let restoreSentinels = installSyntheticEnvironmentSentinels()
+        defer { restoreSentinels() }
+        try await verifyInheritedSentinel(isolatedFFmpeg, runner: runner)
+        let extractor = try FFmpegAudioExtractor(ffmpegURL: isolatedFFmpeg)
         let losslessURL = try await extractor.extractAudio(from: sourceURL, preserveSourceQuality: true)
         defer { try? FileManager.default.removeItem(at: losslessURL) }
         try expect(losslessURL.pathExtension == "flac", "Cloud extraction should use a lossless FLAC intermediate.")
@@ -1931,6 +2060,14 @@ enum TranscriberCoreSmokeTests {
         try expect(chunkURL.pathExtension == "flac", "Cloud chunk extraction should remain lossless.")
         let chunkDuration = try await extractor.duration(of: chunkURL)
         try expect(chunkDuration > 0.4 && chunkDuration <= 0.55, "Cloud chunk extraction should retain the requested time window.")
+        _ = try await extractor.silenceBoundaries(of: losslessURL)
+        let level = try await extractor.measureAudioLevel(of: losslessURL)
+        try expect(level.maxVolumeDB != nil && !level.isEffectivelySilent, "Volume measurement should still work.")
+        let operations = try String(contentsOf: temporaryDirectory.appendingPathComponent("isolated-ffmpeg.log"),
+                                    encoding: .utf8).split(separator: "\n")
+        try expect(operations.filter { $0 == "-version" }.count == 5 &&
+                   operations.filter { $0 == "-hide_banner" }.count == 5,
+                   "All five normal extraction/measurement paths must run the isolated executable, not fall back to another binary.")
     }
 
     private static func testTranscriptionConfigurationRequestsWordTimestampsByDefault() throws {
@@ -1940,7 +2077,7 @@ enum TranscriberCoreSmokeTests {
         )
         try expect(defaultConfiguration.formats == [.text], "Default app-side export formats should only include text.")
         try expect(defaultConfiguration.requiresWordTimestamps, "Default app-side transcription should keep word timing data for embedded outputs.")
-        try expect(defaultConfiguration.smartNamingEnabled, "Smart transcript naming should be enabled by default.")
+        try expect(!defaultConfiguration.smartNamingEnabled, "Remote-assisted naming must be off until explicitly enabled.")
 
         let fastPlain = TranscriptionConfiguration(
             outputDirectory: URL(fileURLWithPath: "/tmp"),
@@ -2392,6 +2529,32 @@ private final class ProgressLog: @unchecked Sendable {
     }
 }
 
+private final class NamingMockURLProtocol: URLProtocol {
+    static var requests: [URL] = []
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "naming.test"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                             headerFields: ["Content-Type": "application/json"]) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        Self.requests.append(url)
+        let data = Data(#"{"model":"synthetic-model","choices":[{"message":{"content":"{\"title\":\"Fixture Title\",\"folder\":\"Fixture Folder\"}"}}]}"#.utf8)
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 private final class GeminiMockURLProtocol: URLProtocol {
     enum ModelLookupMode {
         case available
@@ -2500,7 +2663,11 @@ private final class GeminiMockURLProtocol: URLProtocol {
             body = Data(#"{"file":{"name":"files/mock-audio","uri":"https://gemini.test/files/mock-audio","mimeType":"audio/flac","state":"ACTIVE"}}"#.utf8)
         case ("POST", "/v1beta/interactions"):
             statusCode = 200
-            headers = [:]
+            if case .emptyOutputText = Self.interactionMode {
+                headers = ["Content-Type": "application/x-SYNTHETIC_PRIVATE_HEADER_MARKER"]
+            } else {
+                headers = [:]
+            }
             Self.interactionRequestCount += 1
             if let requestBody = Self.requestBody(from: request) {
                 Self.interactionBodies.append(requestBody)
@@ -2545,7 +2712,7 @@ private final class GeminiMockURLProtocol: URLProtocol {
         case .stepsOnly:
             return Data(#"{"status":"completed","steps":[{"content":[{"type":"text","text":"Hello world"}]}]}"#.utf8)
         case .emptyOutputText:
-            return Data(#"{"status":"completed","output_text":"   ","steps":[{"content":[]}]}"#.utf8)
+            return Data(#"{"status":"completed","output_text":"   ","steps":[{"content":[]}],"private_fixture":"SYNTHETIC_PRIVATE_REPLY_MARKER"}"#.utf8)
         case .inProgress:
             return Data(#"{"status":"in_progress"}"#.utf8)
         case .noTextNodes:

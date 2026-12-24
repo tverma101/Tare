@@ -30,6 +30,23 @@ public struct ProcessResult: Sendable {
 public final class ProcessRunner {
     public init() {}
 
+    /// Non-model local tools do not need backend credentials or model execution flags.
+    public static func localToolEnvironment(
+        processEnvironment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        let fallbackPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        var environment = ["PATH": fallbackPath]
+        if let existingPath = processEnvironment["PATH"], !existingPath.isEmpty {
+            environment["PATH"] = "\(fallbackPath):\(existingPath)"
+        }
+        for key in ["HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"] {
+            if let value = processEnvironment[key], !value.isEmpty {
+                environment[key] = value
+            }
+        }
+        return environment
+    }
+
     public func run(
         executableURL: URL,
         arguments: [String],

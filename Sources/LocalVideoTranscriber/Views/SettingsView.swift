@@ -112,9 +112,9 @@ private struct GeneralSettingsPane: View {
             }
 
             Section("Transcript names") {
-                Toggle("Use smart transcript names", isOn: $store.smartTranscriptNamingEnabled)
+                Toggle("Allow remote-assisted transcript names", isOn: $store.smartTranscriptNamingEnabled)
 
-                Text("Tare asks FreeLLMAPI for a compact subject and folder name using the transcript excerpt. It only makes a short request while an export is running, never starts a background server, and falls back to the source filename when unavailable.")
+                Text("Off by default. When enabled, Tare sends the source filename and up to 8,000 characters of transcript text to the configured FreeLLMAPI endpoint during exports, even for a local transcription. FreeLLMAPI may forward them to a remote model. Off uses the source filename for subsequent exports; a naming request already started may finish.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
