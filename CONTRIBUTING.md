@@ -25,4 +25,4 @@ Keep changes focused and follow the existing Swift, shell, and Python style. Upd
 
 Changes touching API keys, process environments, remote downloads, `trust_remote_code`, packaging, file overwrite/delete behavior, or shell command construction need explicit scrutiny. Never weaken secret isolation or ship model weights/runtime environments in release artifacts without discussion.
 
-A ready-to-copy GitHub Actions workflow is kept at `docs/github-actions-ci.yml`. Repository maintainers can move it to `.github/workflows/ci.yml` when enabling CI.
+GitHub Actions runs the helper tests, native Swift smoke tests and DMG packaging on pull requests and pushes to `main`. To run just the portable shell and Python checks, use `./script/validate.sh --helpers-only`.

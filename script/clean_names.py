@@ -55,7 +55,7 @@ def clean_path(path: Path, started: float) -> dict:
     if not path.exists():
         result["reason"] = "error: file does not exist"
         return result
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         result["reason"] = "not a regular file"
         return result
 
@@ -73,7 +73,8 @@ def clean_path(path: Path, started: float) -> dict:
     if target == path:
         return result
     result["changed"] = True
-    if target.exists():
+    # exists() is false for a dangling symlink, but rename() would replace it.
+    if target.exists() or target.is_symlink():
         result["reason"] = "target already exists"
         return result
 
