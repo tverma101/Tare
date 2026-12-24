@@ -93,6 +93,7 @@ enum TranscriberCoreSmokeTests {
         try await testMediaLibraryOrganizerMovesTVEpisodeAndWritesTableOfContents()
         try testFilenameCleanerDecodesResults()
         try testWhisperEnvironmentIncludesHomebrewPath()
+        try testLocalToolEnvironmentDoesNotForwardModelCredentials()
         try testWhisperLanguageSelection()
         try testWhisperModelPresets()
         try testGeminiModelDetectionAndOptions()
@@ -314,14 +315,30 @@ enum TranscriberCoreSmokeTests {
     private static func makeEnvironmentCheckingFFmpeg(_ executable: URL, in directory: URL) throws -> URL {
         let tool = directory.appendingPathComponent("isolated-ffmpeg")
         let escapedPath = executable.path.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedLogPath = directory.appendingPathComponent("isolated-ffmpeg.log").path
+            .replacingOccurrences(of: "'", with: "'\\''")
         let script = """
         #!/bin/sh
         if [ "${TARE_SMOKE_UNRELATED_SECRET+x}" = x ]; then exit 91; fi
+        if [ "${HF_TOKEN+x}" = x ]; then exit 92; fi
+        printf '%s\\n' "$1" >> '\(escapedLogPath)'
         exec '\(escapedPath)' "$@"
         """
         try script.write(to: tool, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
         return tool
+    }
+
+    private static func installSyntheticEnvironmentSentinels() -> () -> Void {
+        let keys = ["TARE_SMOKE_UNRELATED_SECRET", "HF_TOKEN"]
+        let previous = ProcessInfo.processInfo.environment
+        for key in keys { setenv(key, "synthetic-value", 1) }
+        return {
+            for key in keys {
+                if let value = previous[key] { setenv(key, value, 1) }
+                else { unsetenv(key) }
+            }
+        }
     }
 
     private static func verifyInheritedSentinel(_ executable: URL, runner: ProcessRunner) async throws {
@@ -372,15 +389,8 @@ enum TranscriberCoreSmokeTests {
             modelIdentifier: "gemini-3.5-transcribe"
         )
         let isolatedFFmpeg = try makeEnvironmentCheckingFFmpeg(ffmpegURL, in: temporaryDirectory)
-        let previousSentinel = ProcessInfo.processInfo.environment["TARE_SMOKE_UNRELATED_SECRET"]
-        setenv("TARE_SMOKE_UNRELATED_SECRET", "synthetic-value", 1)
-        defer {
-            if let previousSentinel {
-                setenv("TARE_SMOKE_UNRELATED_SECRET", previousSentinel, 1)
-            } else {
-                unsetenv("TARE_SMOKE_UNRELATED_SECRET")
-            }
-        }
+        let restoreSentinels = installSyntheticEnvironmentSentinels()
+        defer { restoreSentinels() }
         try await verifyInheritedSentinel(isolatedFFmpeg, runner: runner)
         let result = try await AudioLyricsEmbedder(ffmpegURL: isolatedFFmpeg).attachToSource(
             sourceURL: sourceURL,
@@ -857,15 +867,8 @@ enum TranscriberCoreSmokeTests {
 
         """
         let isolatedFFmpeg = try makeEnvironmentCheckingFFmpeg(ffmpegURL, in: temporaryDirectory)
-        let previousSentinel = ProcessInfo.processInfo.environment["TARE_SMOKE_UNRELATED_SECRET"]
-        setenv("TARE_SMOKE_UNRELATED_SECRET", "synthetic-value", 1)
-        defer {
-            if let previousSentinel {
-                setenv("TARE_SMOKE_UNRELATED_SECRET", previousSentinel, 1)
-            } else {
-                unsetenv("TARE_SMOKE_UNRELATED_SECRET")
-            }
-        }
+        let restoreSentinels = installSyntheticEnvironmentSentinels()
+        defer { restoreSentinels() }
         try await verifyInheritedSentinel(isolatedFFmpeg, runner: runner)
         let result = try await CaptionedVideoExporter(ffmpegURL: isolatedFFmpeg).attachToSource(
             sourceURL: sourceURL,
@@ -1132,6 +1135,20 @@ enum TranscriberCoreSmokeTests {
         try expect(environment["UNRELATED_API_TOKEN"] == nil, "Whisper environment must not forward unrelated secrets.")
         try expect(environment["TARE_ALLOW_REMOTE_CODE"] == "1", "Explicit MOSS remote-code opt-in should survive the minimized environment.")
         try expect(environment["TARE_ALLOW_CANARY_REMOTE_CODE"] == "1", "Explicit Canary remote-code opt-in should survive the minimized environment.")
+    }
+
+    private static func testLocalToolEnvironmentDoesNotForwardModelCredentials() throws {
+        let environment = ProcessRunner.localToolEnvironment(processEnvironment: [
+            "HOME": "/tmp/tare-home", "PATH": "/tmp/tools", "TMPDIR": "/tmp/tare-tmp",
+            "LC_ALL": "C", "HF_TOKEN": "synthetic-value", "HF_HOME": "/tmp/model-cache",
+            "TARE_ALLOW_REMOTE_CODE": "1", "UNRELATED_API_TOKEN": "synthetic-value"
+        ])
+        try expect(environment["HOME"] == "/tmp/tare-home", "Local tools should retain HOME.")
+        try expect(environment["TMPDIR"] == "/tmp/tare-tmp", "Local tools should retain TMPDIR.")
+        try expect(environment["LC_ALL"] == "C", "Local tools should retain locale.")
+        try expect(environment["PATH"]?.contains("/tmp/tools") == true, "Local tools should retain the configured PATH.")
+        try expect(Set(environment.keys) == Set(["HOME", "PATH", "TMPDIR", "LC_ALL"]),
+                   "Local tools must not receive model credentials, flags or unrelated secrets.")
     }
 
     private static func testWhisperLanguageSelection() throws {
@@ -2010,7 +2027,11 @@ enum TranscriberCoreSmokeTests {
             ]
         )
 
-        let extractor = try FFmpegAudioExtractor()
+        let isolatedFFmpeg = try makeEnvironmentCheckingFFmpeg(ffmpegURL, in: temporaryDirectory)
+        let restoreSentinels = installSyntheticEnvironmentSentinels()
+        defer { restoreSentinels() }
+        try await verifyInheritedSentinel(isolatedFFmpeg, runner: runner)
+        let extractor = try FFmpegAudioExtractor(ffmpegURL: isolatedFFmpeg)
         let losslessURL = try await extractor.extractAudio(from: sourceURL, preserveSourceQuality: true)
         defer { try? FileManager.default.removeItem(at: losslessURL) }
         try expect(losslessURL.pathExtension == "flac", "Cloud extraction should use a lossless FLAC intermediate.")
@@ -2039,6 +2060,14 @@ enum TranscriberCoreSmokeTests {
         try expect(chunkURL.pathExtension == "flac", "Cloud chunk extraction should remain lossless.")
         let chunkDuration = try await extractor.duration(of: chunkURL)
         try expect(chunkDuration > 0.4 && chunkDuration <= 0.55, "Cloud chunk extraction should retain the requested time window.")
+        _ = try await extractor.silenceBoundaries(of: losslessURL)
+        let level = try await extractor.measureAudioLevel(of: losslessURL)
+        try expect(level.maxVolumeDB != nil && !level.isEffectivelySilent, "Volume measurement should still work.")
+        let operations = try String(contentsOf: temporaryDirectory.appendingPathComponent("isolated-ffmpeg.log"),
+                                    encoding: .utf8).split(separator: "\n")
+        try expect(operations.filter { $0 == "-version" }.count == 5 &&
+                   operations.filter { $0 == "-hide_banner" }.count == 5,
+                   "All five normal extraction/measurement paths must run the isolated executable, not fall back to another binary.")
     }
 
     private static func testTranscriptionConfigurationRequestsWordTimestampsByDefault() throws {

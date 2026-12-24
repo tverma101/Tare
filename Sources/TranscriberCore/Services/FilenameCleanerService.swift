@@ -114,9 +114,14 @@ public final class FilenameCleanerService {
         }
 
         let arguments = [cleanerURL.path, "--json", "--progress", "--no-table-of-contents"] + urls.map(\.path)
+        var environment = ProcessRunner.localToolEnvironment()
+        environment["PYTHONUNBUFFERED"] = "1"
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
         let result = try await runner.run(
             executableURL: pythonURL,
-            arguments: arguments
+            arguments: arguments,
+            environment: environment,
+            inheritEnvironment: false
         )
         return try Self.decodeResults(from: result.stdout)
     }

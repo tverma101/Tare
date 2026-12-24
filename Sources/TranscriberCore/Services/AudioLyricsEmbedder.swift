@@ -95,7 +95,7 @@ public final class AudioLyricsEmbedder {
                     destinationURL: temporaryURL,
                     linkMetadata: linkMetadata
                 ),
-                environment: WhisperTranscriptionService.transcriptionEnvironment(),
+                environment: ProcessRunner.localToolEnvironment(),
                 inheritEnvironment: false
             )
         } catch {

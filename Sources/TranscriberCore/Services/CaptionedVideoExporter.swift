@@ -108,7 +108,7 @@ public final class CaptionedVideoExporter {
                         destinationURL: muxedURL,
                         languageCode: Self.ffmpegLanguageCode(from: localeIdentifier)
                     ),
-                    environment: WhisperTranscriptionService.transcriptionEnvironment(),
+                    environment: ProcessRunner.localToolEnvironment(),
                     inheritEnvironment: false
                 )
 
@@ -118,14 +118,14 @@ public final class CaptionedVideoExporter {
                         sourceURL: muxedURL,
                         destinationURL: destinationURL
                     ),
-                    environment: WhisperTranscriptionService.transcriptionEnvironment(),
+                    environment: ProcessRunner.localToolEnvironment(),
                     inheritEnvironment: false
                 )
             } else {
                 _ = try await runner.run(
                     executableURL: resolvedFFmpegURL,
                     arguments: arguments,
-                    environment: WhisperTranscriptionService.transcriptionEnvironment(),
+                    environment: ProcessRunner.localToolEnvironment(),
                     inheritEnvironment: false
                 )
             }
