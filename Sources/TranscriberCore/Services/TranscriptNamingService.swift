@@ -39,6 +39,24 @@ public enum TranscriptNamingError: Error, LocalizedError, Sendable {
     }
 }
 
+/// Remote-assisted naming sends a filename and transcript excerpt to the
+/// configured FreeLLMAPI endpoint, which may forward them to a remote model.
+/// Use a new preference so the old default-on naming setting is not consent.
+public enum RemoteTranscriptNamingConsent {
+    public static let preferenceKey = "remoteTranscriptNamingConsentV1"
+
+    public static func isEnabled(
+        defaults: UserDefaults = .standard,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        // Honor the previous explicit disable override. Only the new,
+        // clearly named enable override constitutes automation consent.
+        if environment["TARE_SMART_NAMING"] == "0" { return false }
+        if environment["TARE_ALLOW_REMOTE_NAMING"] == "1" { return true }
+        return defaults.bool(forKey: preferenceKey)
+    }
+}
+
 /// The local FreeLLMAPI desktop app is an optional, on-demand collaborator.
 /// Tare never launches it, embeds it, or keeps a replacement server alive.
 public final class TranscriptNamingService {
@@ -146,8 +164,12 @@ public final class TranscriptNamingService {
     public func suggestName(
         for transcript: Transcript,
         sourceURL: URL,
-        apiKey: String?
+        apiKey: String?,
+        allowRemoteNaming: Bool = false
     ) async -> TranscriptNamingSuggestion? {
+        // Do not even request the model catalog unless sending transcript
+        // content to the configured endpoint was explicitly allowed.
+        guard allowRemoteNaming else { return nil }
         let resolvedKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? ProcessInfo.processInfo.environment["TARE_FREELLM_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let resolvedKey, !resolvedKey.isEmpty else { return nil }

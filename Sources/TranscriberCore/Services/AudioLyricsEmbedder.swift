@@ -95,7 +95,8 @@ public final class AudioLyricsEmbedder {
                     destinationURL: temporaryURL,
                     linkMetadata: linkMetadata
                 ),
-                environment: WhisperTranscriptionService.transcriptionEnvironment()
+                environment: WhisperTranscriptionService.transcriptionEnvironment(),
+                inheritEnvironment: false
             )
         } catch {
             throw AudioLyricsEmbedderError.muxFailed(error.localizedDescription)

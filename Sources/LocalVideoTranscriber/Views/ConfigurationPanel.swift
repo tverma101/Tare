@@ -327,8 +327,11 @@ struct OutputOptionsView: View {
             Toggle("Show a transcript preview when done", isOn: $store.showTranscriptPreview)
                 .help("Off: just process everything, then show where it was saved.")
             Toggle("Put each batch in its own folder", isOn: $store.createBatchFolder)
-            Toggle("Name transcripts after what is said", isOn: $store.smartTranscriptNamingEnabled)
-                .help("Uses FreeLLMAPI when it is open. Set it up in Settings.")
+            Toggle("Allow remote-assisted transcript names", isOn: $store.smartTranscriptNamingEnabled)
+            Text("Sends the filename and a transcript excerpt to FreeLLMAPI, which may use a remote model. Off keeps naming local.")
+                .font(Typography.caption)
+                .foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             Toggle("Add subtitles to the video files", isOn: $store.attachCaptionedVideoToSource)
                 .help("Replaces the video in place and keeps the original in a backup folder.")
 

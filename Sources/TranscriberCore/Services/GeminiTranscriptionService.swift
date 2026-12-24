@@ -103,9 +103,9 @@ public enum GeminiTranscriptionError: Error, LocalizedError, Hashable, Sendable 
         case .networkUnavailable:
             return "Tare could not reach Google Gemini. Check your internet connection, then choose Retry."
         case .emptyResponse:
-            return "Google Gemini finished without returning transcript text. Choose Retry or use another model. The raw reply was saved in ~/Library/Logs/Tare."
+            return "Google Gemini finished without returning transcript text. Choose Retry or use another model. A metadata-only diagnostic may be available in ~/Library/Logs/Tare."
         case .incompleteResponse:
-            return "Google Gemini returned an incomplete transcript. Tare did not export partial text; choose Retry. The raw reply was saved in ~/Library/Logs/Tare."
+            return "Google Gemini returned an incomplete transcript. Tare did not export partial text; choose Retry. A metadata-only diagnostic may be available in ~/Library/Logs/Tare."
         case .providerFailure(let message):
             return "Google Gemini could not transcribe this file. \(message)"
         }
@@ -865,29 +865,37 @@ public final class GeminiTranscriptionService: @unchecked Sendable {
         }
     }
 
-    /// Keeps the raw reply when Google answers 2xx but Tare finds no usable
-    /// transcript, so the next failure shows what actually came back. The API
-    /// key travels in a request header and is never part of this body.
+    /// Keep only fixed failure labels and numeric response metadata. Provider
+    /// response bodies can contain partial transcripts or other private
+    /// content; even malformed replies and their headers are not safe to log.
     private func saveDiagnostic(
         _ data: Data,
         response: HTTPURLResponse,
         failure: GeminiTranscriptionError
     ) {
+        let reason: String
+        switch failure {
+        case .emptyResponse: reason = "Empty transcript response"
+        case .incompleteResponse: reason = "Incomplete transcript response"
+        default: return
+        }
+
         let directory = diagnosticsDirectory
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let url = directory.appendingPathComponent("gemini-reply-\(stamp).txt")
-        let limit = 256 * 1024
-        let body = String(decoding: data.prefix(limit), as: UTF8.self)
-        let header = """
-        Failure: \(failure.errorDescription ?? "unknown")
+        let url = directory.appendingPathComponent("gemini-reply-metadata-\(stamp)-\(UUID().uuidString).txt")
+        let metadata = """
+        Failure: \(reason)
         HTTP status: \(response.statusCode)
-        Content-Type: \(response.value(forHTTPHeaderField: "Content-Type") ?? "none")
-        Body bytes: \(data.count)\(data.count > limit ? " (truncated to \(limit))" : "")
+        Body bytes: \(data.count)
+        Response content omitted.
 
         """
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try (header + body).write(to: url, atomically: true, encoding: .utf8)
+            let manager = FileManager.default
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
+            _ = manager.createFile(atPath: url.path, contents: Data(metadata.utf8),
+                                   attributes: [.posixPermissions: 0o600])
         } catch {
             // Diagnostics must never turn a recoverable failure into a different one.
         }

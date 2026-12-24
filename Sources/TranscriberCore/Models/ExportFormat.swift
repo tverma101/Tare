@@ -112,7 +112,7 @@ public struct TranscriptionConfiguration: Hashable {
         chunkSeconds: Int = 600,
         chunkWorkerCount: Int = 1,
         geminiOptions: GeminiTranscriptionOptions = .default,
-        smartNamingEnabled: Bool = true
+        smartNamingEnabled: Bool = false
     ) {
         self.outputDirectory = outputDirectory
         self.localeIdentifier = localeIdentifier
