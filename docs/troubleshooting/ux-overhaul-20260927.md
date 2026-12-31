@@ -1,6 +1,6 @@
 # UX overhaul — 2026-09-27
 
-Canonical target: `/Users/redacted/Coding Projects/Swift Transcriber App`, branch
+Canonical target: the root of the Tare repository checkout (`.`), branch
 `codex/tare-product-rework`. Baseline `be41d3c`; work committed as `6151e98`
 through `a3307d8`. The repository was made public first, on `main`, as
 `9acd269`.
